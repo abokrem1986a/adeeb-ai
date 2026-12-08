@@ -5,11 +5,12 @@ const crypto = require('crypto');
 const path = require('path');
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -36,6 +37,7 @@ async function initDb() {
       role TEXT NOT NULL, content TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS wa_users (phone TEXT PRIMARY KEY, name TEXT, agent TEXT DEFAULT 'assistant', blocked BOOLEAN DEFAULT FALSE, created_at TIMESTAMPTZ DEFAULT now(), last_seen TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS wa_messages (id SERIAL PRIMARY KEY, phone TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, wamid TEXT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS user_memory (user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
     CREATE INDEX IF NOT EXISTS idx_wa_phone ON wa_messages(phone, id);
     CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
@@ -137,12 +139,16 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-async function callGemini(system, history) {
+async function callGemini(system, history, attach) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
+  const contents = history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+  if (attach && attach.data && contents.length) {
+    contents[contents.length - 1].parts.unshift({ inline_data: { mime_type: attach.mime, data: attach.data } });
+  }
   const body = {
     systemInstruction: { parts: [{ text: system }] },
-    contents: history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+    contents,
     generationConfig: { temperature: 0.8, maxOutputTokens: 4096 },
   };
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
@@ -156,17 +162,88 @@ async function callGemini(system, history) {
   return text;
 }
 
+function pcmToWav(pcm, rate, ch, bits) {
+  const byteRate = rate * ch * bits / 8, blockAlign = ch * bits / 8;
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(ch, 22); h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(byteRate, 28); h.writeUInt16LE(blockAlign, 32); h.writeUInt16LE(bits, 34);
+  h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+async function getMemory(uid) {
+  const r = await pool.query('SELECT facts FROM user_memory WHERE user_id=$1', [uid]);
+  return (r.rows[0] && r.rows[0].facts) || '';
+}
+
+function withMemory(sys, mem) {
+  if (!mem) return sys;
+  return sys + '\n\nحقائق ثابتة عن المستخدم من محادثات سابقة (استخدمها لما تكون مناسبة، من غير ما تكررها كل رد):\n' + mem;
+}
+
+async function updateMemory(uid) {
+  const rows = (await pool.query(
+    'SELECT m.role,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.user_id=$1 ORDER BY m.id DESC LIMIT 40', [uid])).rows.reverse();
+  if (!rows.length) return;
+  const cur = await getMemory(uid);
+  const prompt = 'المحادثات دي بين المستخدم والمساعد:\n' +
+    rows.map(r => (r.role === 'user' ? 'المستخدم: ' : 'المساعد: ') + String(r.content).slice(0, 500)).join('\n') +
+    '\n\nالحقائق المعروفة عن المستخدم حالياً:\n' + (cur || '(لا شيء)') +
+    '\n\nحدّث قائمة الحقائق الثابتة عن المستخدم (اسمه، شغله، مدينته، اهتماماته، طلباته المتكررة). اكتب 12 نقطة كحد أقصى، كل نقطة في سطر يبدأ بـ "- "، بالعربية، من غير أي كلام إضافي.';
+  const out = await callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }]);
+  await pool.query('INSERT INTO user_memory(user_id,facts,updated_at) VALUES($1,$2,now()) ON CONFLICT (user_id) DO UPDATE SET facts=$2, updated_at=now()', [uid, String(out).slice(0, 4000)]);
+}
+
+app.get('/api/memory', auth, wrap(async (req, res) => res.json({ facts: await getMemory(req.user.id) })));
+
+app.post('/api/tts', auth, wrap(async (req, res) => {
+  const text = String((req.body && req.body.text) || '').trim().slice(0, 1500);
+  if (!text) return res.status(400).json({ error: 'مفيش نص' });
+  if (limit('tts' + req.user.id, 15, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return res.status(503).json({ error: 'الخدمة لسه مش متفعلة' });
+  const body = {
+    contents: [{ parts: [{ text: 'اقرأ النص التالي بصوت طبيعي وواضح بالعامية المصرية:\n' + text }] }],
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } } },
+  };
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    console.error('tts', r.status, (j.error && j.error.message) || '');
+    return res.status(503).json({ error: r.status === 429 ? 'الحد اليومي للصوت خلص، جرب بعد شوية' : 'الصوت مش متاح دلوقتي' });
+  }
+  const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+  const part = parts.find(x => x.inlineData || x.inline_data);
+  if (!part) return res.status(503).json({ error: 'مفيش صوت في الرد' });
+  const inline = part.inlineData || part.inline_data;
+  const mime = inline.mimeType || inline.mime_type || 'audio/L16;rate=24000';
+  const rate = Number((/rate=(\d+)/.exec(mime) || [])[1] || 24000);
+  const wav = pcmToWav(Buffer.from(inline.data, 'base64'), rate, 1, 16);
+  res.setHeader('Content-Type', 'audio/wav');
+  res.setHeader('Content-Length', String(wav.length));
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(wav);
+}));
+
 app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   if (limit('ms' + req.user.id, 30, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
   const content = String((req.body && req.body.content) || '').trim().slice(0, 8000);
-  if (!content) return res.status(400).json({ error: 'اكتب رسالة' });
+  const att = (req.body && req.body.attachment && req.body.attachment.data)
+    ? { mime: String(req.body.attachment.mime || 'image/jpeg'), data: String(req.body.attachment.data) } : null;
+  if (att && att.data.length > 11 * 1024 * 1024) return res.status(400).json({ error: 'الملف كبير، خليه أقل من 8 ميجا' });
+  if (!content && !att) return res.status(400).json({ error: 'اكتب رسالة' });
   const c = await pool.query('SELECT id,agent,title FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
   if (!c.rows[0]) return res.status(404).json({ error: 'مش موجودة' });
-  await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'user', content]);
+  const stored = (att ? '[ملف مرفق] ' : '') + content;
+  await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'user', stored]);
   const hist = (await pool.query('SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=$1 ORDER BY id DESC LIMIT 30) t ORDER BY id', [c.rows[0].id])).rows;
+  const mem = await getMemory(req.user.id).catch(() => '');
   let reply;
   try {
-    reply = await callGemini(AGENTS[c.rows[0].agent].sys, hist);
+    reply = await callGemini(withMemory(AGENTS[c.rows[0].agent].sys, mem), hist, att);
   } catch (e) {
     console.error('gemini', e.status, e.message);
     let msg = 'الخدمة مشغولة دلوقتي، جرب تاني بعد شوية.';
@@ -175,8 +252,11 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
     return res.status(503).json({ error: msg });
   }
   await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'assistant', reply]);
+  pool.query('SELECT count(*)::int c FROM messages WHERE conversation_id=$1', [c.rows[0].id])
+    .then(r => { if (r.rows[0].c % 4 === 0) return updateMemory(req.user.id); })
+    .catch(e => console.error('mem', e.message));
   let title = c.rows[0].title;
-  if (title === 'محادثة جديدة') { title = content.slice(0, 40); }
+  if (title === 'محادثة جديدة') { title = (content || 'ملف مرفق').slice(0, 40); }
   await pool.query('UPDATE conversations SET updated_at=now(), title=$2 WHERE id=$1', [c.rows[0].id, title]);
   res.json({ reply, title });
 }));
