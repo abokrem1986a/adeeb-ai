@@ -212,10 +212,12 @@ async function waSend(to, text) {
       body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body: c } }),
     });
     if (!r.ok) console.error('wa send', r.status, await r.text().catch(() => ''));
+    else console.log('wa out ok', to, r.status, c.length);
   }
 }
 async function waHandle(msg, name) {
   const phone = msg.from;
+  console.log('wa handle', phone, msg.type, msg.id);
   const ins = await pool.query('INSERT INTO wa_messages(phone,role,content,wamid) VALUES($1,$2,$3,$4) ON CONFLICT (wamid) DO NOTHING RETURNING id', [phone, 'user', msg.type === 'text' ? msg.text.body : '[' + msg.type + ']', msg.id]);
   if (!ins.rows[0]) return; // duplicate delivery
   await pool.query('INSERT INTO wa_users(phone,name) VALUES($1,$2) ON CONFLICT (phone) DO UPDATE SET last_seen=now(), name=COALESCE(EXCLUDED.name, wa_users.name)', [phone, name || null]);
@@ -247,10 +249,12 @@ async function waHandle(msg, name) {
   await waSend(phone, reply);
 }
 app.get('/webhook', (req, res) => {
+  console.log('wa verify', req.query['hub.mode'], String(req.query['hub.verify_token']).slice(0,6));
   if (req.query['hub.mode'] === 'subscribe' && process.env.WA_VERIFY_TOKEN && req.query['hub.verify_token'] === process.env.WA_VERIFY_TOKEN) return res.status(200).send(req.query['hub.challenge']);
   res.sendStatus(403);
 });
 app.post('/webhook', (req, res) => {
+  console.log('wa in raw', req.headers['content-type'], JSON.stringify(req.body).slice(0, 600));
   res.sendStatus(200);
   try {
     for (const en of req.body.entry || []) for (const ch of en.changes || []) {
