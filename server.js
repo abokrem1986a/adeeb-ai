@@ -9,7 +9,7 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
