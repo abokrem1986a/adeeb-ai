@@ -228,6 +228,11 @@ app.post('/api/tts', auth, wrap(async (req, res) => {
   res.end(wav);
 }));
 
+function drawPrompt(text) {
+  const m = /^\s*(?:ارسم|ارسملي|ارسم ليا|ارسم لى|صمم|اعمللي صورة|اعمل صورة|صورلي|صور لي|ارسملى)\s+([\s\S]+)$/.exec(text);
+  return m ? m[1].trim() : null;
+}
+
 app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   if (limit('ms' + req.user.id, 30, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
   const content = String((req.body && req.body.content) || '').trim().slice(0, 8000);
@@ -239,6 +244,16 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   if (!c.rows[0]) return res.status(404).json({ error: 'مش موجودة' });
   const stored = (att ? '[ملف مرفق] ' : '') + content;
   await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'user', stored]);
+  const dp = drawPrompt(content);
+  if (dp && !att) {
+    const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(dp.slice(0, 400)) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1e6);
+    const reply = 'دي الصورة اللي طلبتها 🎨\n[img]' + url;
+    await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'assistant', reply]);
+    let t2 = c.rows[0].title;
+    if (t2 === 'محادثة جديدة') t2 = content.slice(0, 40);
+    await pool.query('UPDATE conversations SET updated_at=now(), title=$2 WHERE id=$1', [c.rows[0].id, t2]);
+    return res.json({ reply, image: url, title: t2 });
+  }
   const hist = (await pool.query('SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=$1 ORDER BY id DESC LIMIT 30) t ORDER BY id', [c.rows[0].id])).rows;
   const mem = await getMemory(req.user.id).catch(() => '');
   let reply;
