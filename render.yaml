@@ -14,3 +14,9 @@ services:
         generateValue: true
       - key: BRAND_NAME
         value: أديب AI
+      - key: WA_TOKEN
+        sync: false
+      - key: WA_PHONE_ID
+        sync: false
+      - key: WA_VERIFY_TOKEN
+        generateValue: true
