@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>أديب AI</title>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--gold:#d4a73c;--txt:#eceff4;--mut:#8b93a3;--me:#232a3a}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font-family:Cairo,Tahoma,sans-serif}
+button,input,textarea{font-family:inherit;font-size:15px}
+.hidden{display:none!important}
+.auth{min-height:100%;display:flex;align-items:center;justify-content:center;padding:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:28px;width:100%;max-width:380px}
+.logo{font-size:28px;font-weight:700;color:var(--gold);text-align:center;margin-bottom:4px}
+.sub{text-align:center;color:var(--mut);margin-bottom:20px;font-size:14px}
+input,textarea{width:100%;background:#0f1218;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px 12px;margin-bottom:10px;outline:none}
+input:focus,textarea:focus{border-color:var(--gold)}
+.btn{background:var(--gold);color:#16130a;border:0;border-radius:10px;padding:11px 16px;font-weight:700;cursor:pointer;width:100%}
+.btn.sec{background:transparent;color:var(--txt);border:1px solid var(--line)}
+.link{color:var(--gold);cursor:pointer;text-align:center;margin-top:14px;font-size:14px}
+.err{color:#ff7b7b;font-size:14px;min-height:20px;margin-bottom:6px}
+.app{display:flex;height:100%}
+.side{width:290px;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;padding:14px;gap:10px}
+.side h1{margin:0;font-size:22px;color:var(--gold)}
+.agents{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.ag{background:#0f1218;border:1px solid var(--line);border-radius:10px;padding:8px;cursor:pointer;text-align:center;font-size:13px;color:var(--txt)}
+.ag.on{border-color:var(--gold);color:var(--gold)}
+.ag small{display:block;color:var(--mut);font-size:11px}
+.list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.ci{padding:9px 10px;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:6px;font-size:14px}
+.ci:hover,.ci.on{background:#202531}
+.ci span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ci b{color:var(--mut);font-weight:400}
+.user{font-size:13px;color:var(--mut);display:flex;justify-content:space-between;align-items:center}
+.user a{color:var(--gold);cursor:pointer}
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.top{padding:12px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.top .burger{display:none;background:none;border:0;color:var(--txt);font-size:22px;cursor:pointer}
+.msgs{flex:1;overflow:auto;padding:20px 18px;display:flex;flex-direction:column;gap:14px}
+.m{max-width:780px;width:fit-content;padding:11px 14px;border-radius:14px;line-height:1.8;white-space:pre-wrap;word-wrap:break-word}
+.m.user{background:var(--me);align-self:flex-start;border-top-right-radius:4px}
+.m.assistant{background:var(--panel);border:1px solid var(--line);align-self:flex-start;max-width:100%}
+.m pre{direction:ltr;text-align:left;background:#0b0d12;padding:10px;border-radius:8px;overflow:auto;white-space:pre}
+.m code{direction:ltr}
+.empty{margin:auto;text-align:center;color:var(--mut)}
+.empty .big{font-size:26px;color:var(--gold);font-weight:700}
+.inp{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:10px;align-items:flex-end}
+.inp textarea{margin:0;resize:none;max-height:150px}
+.inp .btn{width:90px}
+.typing{color:var(--mut)}
+@media(max-width:760px){.side{position:fixed;inset:0 0 0 auto;width:82%;z-index:5;transform:translateX(100%);transition:.2s}.side.open{transform:none}.top .burger{display:block}}
+</style>
+</head>
+<body>
+<div id="auth" class="auth hidden"><div class="card">
+  <div class="logo" id="alogo">أديب AI</div>
+  <div class="sub">مساعدك الذكي بالعربي</div>
+  <div class="err" id="aerr"></div>
+  <input id="aname" placeholder="الاسم" autocomplete="name">
+  <input id="aemail" type="email" placeholder="الإيميل" autocomplete="email" dir="ltr">
+  <input id="apass" type="password" placeholder="كلمة السر (6 حروف على الأقل)" autocomplete="current-password" dir="ltr">
+  <button class="btn" id="abtn">إنشاء حساب</button>
+  <div class="link" id="aswitch">عندي حساب بالفعل؟ سجل دخول</div>
+</div></div>
+
+<div id="app" class="app hidden">
+  <aside class="side" id="side">
+    <h1 id="slogo">أديب AI</h1>
+    <div class="agents" id="agents"></div>
+    <button class="btn" id="newbtn">+ محادثة جديدة</button>
+    <div class="list" id="list"></div>
+    <div class="user"><span id="uname"></span><span><a id="adm" class="hidden">إحصائيات</a> <a id="out">خروج</a></span></div>
+  </aside>
+  <section class="main">
+    <div class="top"><button class="burger" id="burger">☰</button><b id="ctitle">أديب AI</b></div>
+    <div class="msgs" id="msgs"></div>
+    <div class="inp"><textarea id="txt" rows="1" placeholder="اكتب رسالتك..."></textarea><button class="btn" id="send">إرسال</button></div>
+  </section>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+let cfg,me,agent='assistant',convId=null,signup=true,busy=false;
+async function api(p,o={}){const r=await fetch(p,{method:o.method||'GET',headers:{'Content-Type':'application/json'},body:o.body?JSON.stringify(o.body):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.error||'خطأ'),{status:r.status});return j}
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function fmt(t){let h=esc(t);h=h.replace(/```(?:\w+)?\n?([\s\S]*?)```/g,(_,c)=>'<pre>'+c+'</pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>');return h}
+function showAuth(){$('auth').classList.remove('hidden');$('app').classList.add('hidden');setMode(true)}
+function setMode(s){signup=s;$('aname').classList.toggle('hidden',!s);$('abtn').textContent=s?'إنشاء حساب':'دخول';$('aswitch').textContent=s?'عندي حساب بالفعل؟ سجل دخول':'مفيش حساب؟ أنشئ حساب جديد';$('aerr').textContent=''}
+$('aswitch').onclick=()=>setMode(!signup);
+$('abtn').onclick=async()=>{try{const b={email:$('aemail').value,password:$('apass').value};if(signup)b.name=$('aname').value;const j=await api(signup?'/api/signup':'/api/login',{method:'POST',body:b});me=j.user;start()}catch(e){$('aerr').textContent=e.message}};
+$('out').onclick=async()=>{await api('/api/logout',{method:'POST'});location.reload()};
+$('burger').onclick=()=>$('side').classList.toggle('open');
+function renderAgents(){$('agents').innerHTML='';for(const k in cfg.agents){const a=cfg.agents[k];const d=document.createElement('div');d.className='ag'+(k===agent?' on':'');d.innerHTML=a.icon+' '+a.name+'<small>'+a.desc+'</small>';d.onclick=()=>{agent=k;convId=null;renderAgents();renderMsgs([]);$('ctitle').textContent=a.name;markList()};$('agents').appendChild(d)}}
+async function loadList(){const j=await api('/api/conversations');const l=$('list');l.innerHTML='';j.conversations.forEach(c=>{const d=document.createElement('div');d.className='ci'+(c.id===convId?' on':'');d.dataset.id=c.id;const a=cfg.agents[c.agent];d.innerHTML='<span>'+(a?a.icon:'')+' '+esc(c.title)+'</span><b title="حذف">✕</b>';d.onclick=()=>open(c.id);d.querySelector('b').onclick=async ev=>{ev.stopPropagation();if(confirm('حذف المحادثة؟')){await api('/api/conversations/'+c.id,{method:'DELETE'});if(convId===c.id){convId=null;renderMsgs([])}loadList()}};l.appendChild(d)})}
+function markList(){document.querySelectorAll('.ci').forEach(e=>e.classList.toggle('on',Number(e.dataset.id)===convId))}
+function renderMsgs(ms){const m=$('msgs');m.innerHTML='';if(!ms.length){const a=cfg.agents[agent];m.innerHTML='<div class="empty"><div class="big">'+a.icon+' '+a.name+'</div><p>'+a.desc+'<br>ابدأ بكتابة رسالتك تحت</p></div>';return}ms.forEach(add);m.scrollTop=m.scrollHeight}
+function add(x){const d=document.createElement('div');d.className='m '+x.role;d.innerHTML=x.role==='assistant'?fmt(x.content):esc(x.content);$('msgs').appendChild(d);$('msgs').scrollTop=$('msgs').scrollHeight;return d}
+async function open(id){const j=await api('/api/conversations/'+id);convId=id;agent=j.conversation.agent;renderAgents();$('ctitle').textContent=j.conversation.title;renderMsgs(j.messages);markList();$('side').classList.remove('open')}
+$('newbtn').onclick=()=>{convId=null;renderMsgs([]);markList();$('side').classList.remove('open')};
+async function send(){if(busy)return;const t=$('txt').value.trim();if(!t)return;busy=true;$('txt').value='';
+ try{if(!convId){const j=await api('/api/conversations',{method:'POST',body:{agent}});convId=j.conversation.id;$('msgs').innerHTML=''}
+ add({role:'user',content:t});const w=add({role:'assistant',content:'...'});w.classList.add('typing');
+ try{const j=await api('/api/conversations/'+convId+'/send',{method:'POST',body:{content:t}});w.classList.remove('typing');w.innerHTML=fmt(j.reply);$('ctitle').textContent=j.title}catch(e){w.classList.remove('typing');w.textContent='⚠️ '+e.message}
+ loadList()}catch(e){alert(e.message)}busy=false}
+$('send').onclick=send;$('txt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&innerWidth>760){e.preventDefault();send()}};
+$('adm').onclick=async()=>{const s=await api('/api/admin/stats');alert('المستخدمين: '+s.users+' (النهاردة '+s.usersToday+')\nالمحادثات: '+s.conversations+'\nالرسائل: '+s.messages+' (النهاردة '+s.messagesToday+')')};
+function start(){$('auth').classList.add('hidden');$('app').classList.remove('hidden');$('uname').textContent=me.name;if(me.is_admin)$('adm').classList.remove('hidden');renderAgents();renderMsgs([]);loadList()}
+(async()=>{cfg=await api('/api/config');document.title=cfg.brand;$('alogo').textContent=cfg.brand;$('slogo').textContent=cfg.brand;try{me=(await api('/api/me')).user;start()}catch(e){showAuth()}})();
+</script>
+</body>
+</html>
