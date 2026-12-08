@@ -34,6 +34,9 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS messages (
       id SERIAL PRIMARY KEY, conversation_id INT REFERENCES conversations(id) ON DELETE CASCADE,
       role TEXT NOT NULL, content TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS wa_users (phone TEXT PRIMARY KEY, name TEXT, agent TEXT DEFAULT 'assistant', blocked BOOLEAN DEFAULT FALSE, created_at TIMESTAMPTZ DEFAULT now(), last_seen TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS wa_messages (id SERIAL PRIMARY KEY, phone TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, wamid TEXT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE INDEX IF NOT EXISTS idx_wa_phone ON wa_messages(phone, id);
     CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
   `);
@@ -186,9 +189,77 @@ app.get('/api/admin/stats', auth, wrap(async (req, res) => {
     usersToday: await q("SELECT count(*)::int c FROM users WHERE created_at > now() - interval '1 day'"),
     conversations: await q('SELECT count(*)::int c FROM conversations'),
     messages: await q('SELECT count(*)::int c FROM messages'),
+    waUsers: await q('SELECT count(*)::int c FROM wa_users'),
+    waMessages: await q('SELECT count(*)::int c FROM wa_messages'),
     messagesToday: await q("SELECT count(*)::int c FROM messages WHERE created_at > now() - interval '1 day'"),
   });
 }));
+
+
+// ---------- WhatsApp Cloud API ----------
+const WA_ORDER = ['assistant', 'researcher', 'writer', 'apphelper'];
+function waMenu() {
+  return 'أهلا بيك في *' + BRAND + '* 👋\nاختار المساعد برقمه:\n' + WA_ORDER.map((k, i) => (i + 1) + '. ' + AGENTS[k].icon + ' ' + AGENTS[k].name + ' - ' + AGENTS[k].desc).join('\n') + '\n\nاكتب *جديد* عشان تبدأ محادثة من الصفر، و*قائمة* عشان ترجع للقايمة دي.';
+}
+async function waSend(to, text) {
+  const token = process.env.WA_TOKEN, pid = process.env.WA_PHONE_ID;
+  if (!token || !pid) { console.error('WA_TOKEN/WA_PHONE_ID missing'); return; }
+  const chunks = [];
+  for (let i = 0; i < text.length; i += 3800) chunks.push(text.slice(i, i + 3800));
+  for (const c of chunks) {
+    const r = await fetch('https://graph.facebook.com/v21.0/' + pid + '/messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body: c } }),
+    });
+    if (!r.ok) console.error('wa send', r.status, await r.text().catch(() => ''));
+  }
+}
+async function waHandle(msg, name) {
+  const phone = msg.from;
+  const ins = await pool.query('INSERT INTO wa_messages(phone,role,content,wamid) VALUES($1,$2,$3,$4) ON CONFLICT (wamid) DO NOTHING RETURNING id', [phone, 'user', msg.type === 'text' ? msg.text.body : '[' + msg.type + ']', msg.id]);
+  if (!ins.rows[0]) return; // duplicate delivery
+  await pool.query('INSERT INTO wa_users(phone,name) VALUES($1,$2) ON CONFLICT (phone) DO UPDATE SET last_seen=now(), name=COALESCE(EXCLUDED.name, wa_users.name)', [phone, name || null]);
+  const u = (await pool.query('SELECT agent,blocked FROM wa_users WHERE phone=$1', [phone])).rows[0];
+  if (u.blocked) return;
+  if (msg.type !== 'text') return waSend(phone, 'أنا بفهم الرسايل النصية بس حاليا. اكتب سؤالك كتابة.');
+  const text = msg.text.body.trim();
+  const n = parseInt(text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)), 10);
+  if (/^(قائمة|القائمة|menu|start|hi|hello|مرحبا|السلام عليكم)$/i.test(text)) return waSend(phone, waMenu());
+  if (String(n) === text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)) && n >= 1 && n <= WA_ORDER.length) {
+    const k = WA_ORDER[n - 1];
+    await pool.query('UPDATE wa_users SET agent=$2 WHERE phone=$1', [phone, k]);
+    await pool.query("DELETE FROM wa_messages WHERE phone=$1 AND id<=(SELECT max(id) FROM wa_messages WHERE phone=$1)", [phone]);
+    return waSend(phone, AGENTS[k].icon + ' *' + AGENTS[k].name + '* جاهز. اكتب طلبك.');
+  }
+  if (/^(جديد|new)$/i.test(text)) {
+    await pool.query('DELETE FROM wa_messages WHERE phone=$1', [phone]);
+    return waSend(phone, 'بدأنا محادثة جديدة. اكتب طلبك.');
+  }
+  if (limit('wa' + phone, 20, 60e3)) return waSend(phone, 'براحة شوية، جرب بعد دقيقة.');
+  const hist = (await pool.query('SELECT role,content FROM (SELECT id,role,content FROM wa_messages WHERE phone=$1 ORDER BY id DESC LIMIT 20) t ORDER BY id', [phone])).rows;
+  let reply;
+  try { reply = await callGemini(AGENTS[u.agent].sys + ' الرد هيتبعت على واتساب: اكتب نص عادي قصير نسبيا، وممكن تستخدم *نجمة* للخط العريض.', hist); }
+  catch (e) {
+    console.error('gemini', e.status, e.message);
+    return waSend(phone, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
+  }
+  await pool.query('INSERT INTO wa_messages(phone,role,content) VALUES($1,$2,$3)', [phone, 'assistant', reply]);
+  await waSend(phone, reply);
+}
+app.get('/webhook', (req, res) => {
+  if (req.query['hub.mode'] === 'subscribe' && process.env.WA_VERIFY_TOKEN && req.query['hub.verify_token'] === process.env.WA_VERIFY_TOKEN) return res.status(200).send(req.query['hub.challenge']);
+  res.sendStatus(403);
+});
+app.post('/webhook', (req, res) => {
+  res.sendStatus(200);
+  try {
+    for (const en of req.body.entry || []) for (const ch of en.changes || []) {
+      const v = ch.value || {};
+      const names = {}; (v.contacts || []).forEach(c => { names[c.wa_id] = c.profile && c.profile.name; });
+      for (const m of v.messages || []) waHandle(m, names[m.from]).catch(e => console.error('wa', e));
+    }
+  } catch (e) { console.error(e); }
+});
 
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
