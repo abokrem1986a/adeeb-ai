@@ -1,0 +1,197 @@
+const express = require('express');
+const { Pool } = require('pg');
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const path = require('path');
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+const BRAND = process.env.BRAND_NAME || 'أديب AI';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : false,
+});
+
+const AGENTS = {
+  assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت مساعد ذكاء اصطناعي عربي ودود اسمه "' + BRAND + '". اتكلم بلغة المستخدم (مصري مبسط لو كلمك بالمصري). اجاباتك واضحة ومختصرة ومفيدة. لا تذكر اسم أي شركة تانية كمطور لك.' },
+  researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
+  writer: { name: 'الكاتب', icon: '✍️', desc: 'مقالات وإعلانات ونصوص وحوارات', sys: 'أنت "الكاتب" في منصة "' + BRAND + '". بتكتب نصوص إبداعية وتسويقية ومقالات وإعلانات ورسائل بأسلوب جذاب وسليم لغويا. اسأل سؤال واحد فقط لو الطلب ناقص جدا، وإلا اكتب مباشرة.' },
+  apphelper: { name: 'مساعد التطبيقات', icon: '📱', desc: 'أفكار وكود وخطوات لبناء تطبيقات ومواقع', sys: 'أنت "مساعد التطبيقات" في منصة "' + BRAND + '". بتساعد في تخطيط وبناء تطبيقات ومواقع: تقسيم المهام، كتابة كود شغال، شرح الأخطاء خطوة بخطوة بلغة بسيطة لمبتدئ. اكتب الكود داخل كتل كود.' },
+};
+
+async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+      pass_hash TEXT NOT NULL, is_admin BOOLEAN DEFAULT FALSE, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS conversations (
+      id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id) ON DELETE CASCADE,
+      agent TEXT NOT NULL, title TEXT NOT NULL DEFAULT 'محادثة جديدة', created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS messages (
+      id SERIAL PRIMARY KEY, conversation_id INT REFERENCES conversations(id) ON DELETE CASCADE,
+      role TEXT NOT NULL, content TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
+  `);
+}
+
+// --- sessions: signed token in cookie ---
+function sign(uid) {
+  const exp = Date.now() + 30 * 24 * 3600 * 1000;
+  const p = uid + '.' + exp;
+  const h = crypto.createHmac('sha256', SECRET).update(p).digest('hex');
+  return p + '.' + h;
+}
+function verify(tok) {
+  if (!tok) return null;
+  const [uid, exp, h] = tok.split('.');
+  if (!uid || !exp || !h) return null;
+  const good = crypto.createHmac('sha256', SECRET).update(uid + '.' + exp).digest('hex');
+  if (h.length !== good.length || !crypto.timingSafeEqual(Buffer.from(h), Buffer.from(good))) return null;
+  if (Date.now() > Number(exp)) return null;
+  return Number(uid);
+}
+function cookies(req) {
+  const o = {};
+  (req.headers.cookie || '').split(';').forEach(c => { const i = c.indexOf('='); if (i > 0) o[c.slice(0, i).trim()] = decodeURIComponent(c.slice(i + 1).trim()); });
+  return o;
+}
+function setCookie(res, tok, maxAge) {
+  res.setHeader('Set-Cookie', `sid=${encodeURIComponent(tok)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}; Secure`);
+}
+async function auth(req, res, next) {
+  const uid = verify(cookies(req).sid);
+  if (!uid) return res.status(401).json({ error: 'سجل دخولك الأول' });
+  const r = await pool.query('SELECT id,email,name,is_admin FROM users WHERE id=$1', [uid]);
+  if (!r.rows[0]) return res.status(401).json({ error: 'سجل دخولك الأول' });
+  req.user = r.rows[0];
+  next();
+}
+const wrap = fn => (req, res) => fn(req, res).catch(e => { console.error(e); res.status(500).json({ error: 'حصل خطأ في السيرفر' }); });
+
+// simple rate limit
+const hits = new Map();
+function limit(key, max, ms) {
+  const now = Date.now();
+  const a = (hits.get(key) || []).filter(t => now - t < ms);
+  a.push(now); hits.set(key, a);
+  return a.length > max;
+}
+
+app.get('/api/config', (req, res) => res.json({ brand: BRAND, agents: Object.fromEntries(Object.entries(AGENTS).map(([k, v]) => [k, { name: v.name, icon: v.icon, desc: v.desc }])) }));
+
+app.post('/api/signup', wrap(async (req, res) => {
+  if (limit('su' + req.ip, 10, 3600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
+  const { name, email, password } = req.body || {};
+  if (!name || !email || !password) return res.status(400).json({ error: 'كمل كل الخانات' });
+  if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'الإيميل غير صحيح' });
+  if (password.length < 6) return res.status(400).json({ error: 'كلمة السر لازم 6 حروف أو أكتر' });
+  const ex = await pool.query('SELECT 1 FROM users WHERE email=$1', [email.toLowerCase()]);
+  if (ex.rows[0]) return res.status(400).json({ error: 'الإيميل ده مسجل قبل كده' });
+  const first = (await pool.query('SELECT count(*)::int AS c FROM users')).rows[0].c === 0;
+  const adminEmail = (process.env.ADMIN_EMAIL || '').toLowerCase();
+  const isAdmin = first && !adminEmail ? true : email.toLowerCase() === adminEmail;
+  const hash = await bcrypt.hash(password, 10);
+  const r = await pool.query('INSERT INTO users(email,name,pass_hash,is_admin) VALUES($1,$2,$3,$4) RETURNING id,email,name,is_admin', [email.toLowerCase(), name.trim().slice(0, 60), hash, isAdmin]);
+  setCookie(res, sign(r.rows[0].id), 30 * 24 * 3600);
+  res.json({ user: r.rows[0] });
+}));
+
+app.post('/api/login', wrap(async (req, res) => {
+  if (limit('li' + req.ip, 20, 600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
+  const { email, password } = req.body || {};
+  const r = await pool.query('SELECT * FROM users WHERE email=$1', [String(email || '').toLowerCase()]);
+  const u = r.rows[0];
+  if (!u || !(await bcrypt.compare(String(password || ''), u.pass_hash))) return res.status(400).json({ error: 'الإيميل أو كلمة السر غلط' });
+  setCookie(res, sign(u.id), 30 * 24 * 3600);
+  res.json({ user: { id: u.id, email: u.email, name: u.name, is_admin: u.is_admin } });
+}));
+
+app.post('/api/logout', (req, res) => { setCookie(res, '', 0); res.json({ ok: true }); });
+app.get('/api/me', auth, (req, res) => res.json({ user: req.user }));
+
+app.get('/api/conversations', auth, wrap(async (req, res) => {
+  const r = await pool.query('SELECT id,agent,title,updated_at FROM conversations WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 200', [req.user.id]);
+  res.json({ conversations: r.rows });
+}));
+app.post('/api/conversations', auth, wrap(async (req, res) => {
+  const agent = AGENTS[req.body.agent] ? req.body.agent : 'assistant';
+  const r = await pool.query('INSERT INTO conversations(user_id,agent) VALUES($1,$2) RETURNING id,agent,title,updated_at', [req.user.id, agent]);
+  res.json({ conversation: r.rows[0] });
+}));
+app.get('/api/conversations/:id', auth, wrap(async (req, res) => {
+  const c = await pool.query('SELECT id,agent,title FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+  if (!c.rows[0]) return res.status(404).json({ error: 'مش موجودة' });
+  const m = await pool.query('SELECT role,content FROM messages WHERE conversation_id=$1 ORDER BY id', [req.params.id]);
+  res.json({ conversation: c.rows[0], messages: m.rows });
+}));
+app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
+  await pool.query('DELETE FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+  res.json({ ok: true });
+}));
+
+async function callGemini(system, history) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('NO_KEY');
+  const body = {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+    generationConfig: { temperature: 0.8, maxOutputTokens: 4096 },
+  };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'gemini error'); e.status = r.status; throw e; }
+  const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
+  const text = parts ? parts.map(p => p.text || '').join('') : '';
+  if (!text) throw new Error('EMPTY');
+  return text;
+}
+
+app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
+  if (limit('ms' + req.user.id, 30, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
+  const content = String((req.body && req.body.content) || '').trim().slice(0, 8000);
+  if (!content) return res.status(400).json({ error: 'اكتب رسالة' });
+  const c = await pool.query('SELECT id,agent,title FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+  if (!c.rows[0]) return res.status(404).json({ error: 'مش موجودة' });
+  await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'user', content]);
+  const hist = (await pool.query('SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=$1 ORDER BY id DESC LIMIT 30) t ORDER BY id', [c.rows[0].id])).rows;
+  let reply;
+  try {
+    reply = await callGemini(AGENTS[c.rows[0].agent].sys, hist);
+  } catch (e) {
+    console.error('gemini', e.status, e.message);
+    let msg = 'الخدمة مشغولة دلوقتي، جرب تاني بعد شوية.';
+    if (e.message === 'NO_KEY') msg = 'الخدمة لسه مش متفعلة من صاحب المنصة.';
+    else if (e.status === 429) msg = 'الاستخدام وصل للحد اليومي أو الدقيقة. جرب بعد شوية.';
+    return res.status(503).json({ error: msg });
+  }
+  await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'assistant', reply]);
+  let title = c.rows[0].title;
+  if (title === 'محادثة جديدة') { title = content.slice(0, 40); }
+  await pool.query('UPDATE conversations SET updated_at=now(), title=$2 WHERE id=$1', [c.rows[0].id, title]);
+  res.json({ reply, title });
+}));
+
+app.get('/api/admin/stats', auth, wrap(async (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'غير مسموح' });
+  const q = async s => (await pool.query(s)).rows[0].c;
+  res.json({
+    users: await q('SELECT count(*)::int c FROM users'),
+    usersToday: await q("SELECT count(*)::int c FROM users WHERE created_at > now() - interval '1 day'"),
+    conversations: await q('SELECT count(*)::int c FROM conversations'),
+    messages: await q('SELECT count(*)::int c FROM messages'),
+    messagesToday: await q("SELECT count(*)::int c FROM messages WHERE created_at > now() - interval '1 day'"),
+  });
+}));
+
+app.get('/healthz', (req, res) => res.send('ok'));
+app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+const port = process.env.PORT || 3000;
+initDb().then(() => app.listen(port, () => console.log('up on', port))).catch(e => { console.error(e); process.exit(1); });
