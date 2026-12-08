@@ -246,7 +246,13 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'user', stored]);
   const dp = drawPrompt(content);
   if (dp && !att) {
-    const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(dp.slice(0, 400)) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1e6);
+    let en = dp;
+    try {
+      en = await callGemini('حوّل طلب الرسم ده لعبارة إنجليزية واحدة قصيرة (أقل من 60 كلمة) توصف الصورة بدقة لموديل توليد صور. رجّع العبارة الإنجليزية بس بدون أي كلام تاني.', [{ role: 'user', content: dp }]);
+      en = String(en).replace(/["\n]+/g, ' ').trim().slice(0, 300);
+    } catch (e) { console.error('draw-translate', e.message); }
+    if (!en || en.length < 3) en = dp;
+    const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1e6);
     const reply = 'دي الصورة اللي طلبتها 🎨\n[img]' + url;
     await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'assistant', reply]);
     let t2 = c.rows[0].title;
