@@ -157,16 +157,21 @@ const SAFETY_RELAXED = [
   'HARM_CATEGORY_DANGEROUS_CONTENT',
 ].map(category => ({ category, threshold: 'BLOCK_NONE' }));
 
-async function callOpenRouter(system, history) {
+async function callOpenRouter(system, history, modelOverride) {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) throw new Error('NO_OR_KEY');
+  const model = modelOverride || OPENROUTER_MODEL;
   const messages = [{ role: 'system', content: system }, ...history.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }))];
   const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'HTTP-Referer': process.env.RENDER_EXTERNAL_URL || 'https://adeeb-ai.onrender.com', 'X-Title': BRAND },
-    body: JSON.stringify({ model: OPENROUTER_MODEL, messages, temperature: 0.9, max_tokens: 4096 }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'HTTP-Referer': process.env.RENDER_EXTERNAL_URL || 'https://adeeb-ai.vercel.app', 'X-Title': 'Adeeb AI' },
+    body: JSON.stringify({ model, messages, temperature: 0.9, max_tokens: 4096 }),
   });
   const j = await r.json().catch(() => ({}));
+  if (!r.ok && model !== 'openrouter/free') {
+    console.error('openrouter fallback', r.status, (j.error && j.error.message) || '');
+    return callOpenRouter(system, history, 'openrouter/free');
+  }
   if (!r.ok) { const e = new Error((j.error && j.error.message) || 'openrouter error'); e.status = r.status; throw e; }
   const text = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
   if (!text) throw new Error('EMPTY');
