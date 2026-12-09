@@ -3,27 +3,24 @@ const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const path = require('path');
-
 const app = express();
 app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
-
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-2.1';
 const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : false,
 });
-
 const AGENTS = {
   assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت مساعد ذكاء اصطناعي عربي ودود اسمه "' + BRAND + '". اتكلم بلغة المستخدم (مصري مبسط لو كلمك بالمصري). اجاباتك واضحة ومختصرة ومفيدة. لا تذكر اسم أي شركة تانية كمطور لك.' },
   researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
   writer: { name: 'الكاتب', icon: '✍️', desc: 'مقالات وإعلانات ونصوص وحوارات', sys: 'أنت "الكاتب" في منصة "' + BRAND + '". بتكتب نصوص إبداعية وتسويقية ومقالات وإعلانات ورسائل بأسلوب جذاب وسليم لغويا. اسأل سؤال واحد فقط لو الطلب ناقص جدا، وإلا اكتب مباشرة.' },
   apphelper: { name: 'مساعد التطبيقات', icon: '📱', desc: 'أفكار وكود وخطوات لبناء تطبيقات ومواقع', sys: 'أنت "مساعد التطبيقات" في منصة "' + BRAND + '". بتساعد في تخطيط وبناء تطبيقات ومواقع: تقسيم المهام، كتابة كود شغال، شرح الأخطاء خطوة بخطوة بلغة بسيطة لمبتدئ. اكتب الكود داخل كتل كود.' },
 };
-
 async function initDb() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -37,13 +34,17 @@ async function initDb() {
       role TEXT NOT NULL, content TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS wa_users (phone TEXT PRIMARY KEY, name TEXT, agent TEXT DEFAULT 'assistant', blocked BOOLEAN DEFAULT FALSE, created_at TIMESTAMPTZ DEFAULT now(), last_seen TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS wa_messages (id SERIAL PRIMARY KEY, phone TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, wamid TEXT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS tg_users (chat_id TEXT PRIMARY KEY, name TEXT, agent TEXT DEFAULT 'assistant', blocked BOOLEAN DEFAULT FALSE, last_image_id TEXT, created_at TIMESTAMPTZ DEFAULT now(), last_seen TIMESTAMPTZ DEFAULT now());
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS last_image_id TEXT;
+    CREATE TABLE IF NOT EXISTS tg_messages (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tg_msg_id BIGINT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS user_memory (user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS generated_images (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BYTEA NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
     CREATE INDEX IF NOT EXISTS idx_wa_phone ON wa_messages(phone, id);
+    CREATE INDEX IF NOT EXISTS idx_tg_chat ON tg_messages(chat_id, id);
     CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
   `);
 }
-
 // --- sessions: signed token in cookie ---
 function sign(uid) {
   const exp = Date.now() + 30 * 24 * 3600 * 1000;
@@ -77,7 +78,6 @@ async function auth(req, res, next) {
   next();
 }
 const wrap = fn => (req, res) => fn(req, res).catch(e => { console.error(e); res.status(500).json({ error: 'حصل خطأ في السيرفر' }); });
-
 // simple rate limit
 const hits = new Map();
 function limit(key, max, ms) {
@@ -86,9 +86,7 @@ function limit(key, max, ms) {
   a.push(now); hits.set(key, a);
   return a.length > max;
 }
-
 app.get('/api/config', (req, res) => res.json({ brand: BRAND, agents: Object.fromEntries(Object.entries(AGENTS).map(([k, v]) => [k, { name: v.name, icon: v.icon, desc: v.desc }])) }));
-
 app.post('/api/signup', wrap(async (req, res) => {
   if (limit('su' + req.ip, 10, 3600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
   const { name, email, password } = req.body || {};
@@ -105,7 +103,6 @@ app.post('/api/signup', wrap(async (req, res) => {
   setCookie(res, sign(r.rows[0].id), 30 * 24 * 3600);
   res.json({ user: r.rows[0] });
 }));
-
 app.post('/api/login', wrap(async (req, res) => {
   if (limit('li' + req.ip, 20, 600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
   const { email, password } = req.body || {};
@@ -115,10 +112,8 @@ app.post('/api/login', wrap(async (req, res) => {
   setCookie(res, sign(u.id), 30 * 24 * 3600);
   res.json({ user: { id: u.id, email: u.email, name: u.name, is_admin: u.is_admin } });
 }));
-
 app.post('/api/logout', (req, res) => { setCookie(res, '', 0); res.json({ ok: true }); });
 app.get('/api/me', auth, (req, res) => res.json({ user: req.user }));
-
 app.get('/api/conversations', auth, wrap(async (req, res) => {
   const r = await pool.query('SELECT id,agent,title,updated_at FROM conversations WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 200', [req.user.id]);
   res.json({ conversations: r.rows });
@@ -138,8 +133,7 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   await pool.query('DELETE FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
 }));
-
-async function callGemini(system, history, attach) {
+async function callGemini(system, history, attach, useSearch) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
   const contents = history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
@@ -151,17 +145,18 @@ async function callGemini(system, history, attach) {
     contents,
     generationConfig: { temperature: 0.8, maxOutputTokens: 4096 },
   };
+  if (useSearch) body.tools = [{ google_search: {} }];
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
+  if (!r.ok && useSearch) return callGemini(system, history, attach, false);
   if (!r.ok) { const e = new Error((j.error && j.error.message) || 'gemini error'); e.status = r.status; throw e; }
   const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
   const text = parts ? parts.map(p => p.text || '').join('') : '';
   if (!text) throw new Error('EMPTY');
   return text;
 }
-
 function pcmToWav(pcm, rate, ch, bits) {
   const byteRate = rate * ch * bits / 8, blockAlign = ch * bits / 8;
   const h = Buffer.alloc(44);
@@ -171,17 +166,14 @@ function pcmToWav(pcm, rate, ch, bits) {
   h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
 }
-
 async function getMemory(uid) {
   const r = await pool.query('SELECT facts FROM user_memory WHERE user_id=$1', [uid]);
   return (r.rows[0] && r.rows[0].facts) || '';
 }
-
 function withMemory(sys, mem) {
   if (!mem) return sys;
   return sys + '\n\nحقائق ثابتة عن المستخدم من محادثات سابقة (استخدمها لما تكون مناسبة، من غير ما تكررها كل رد):\n' + mem;
 }
-
 async function updateMemory(uid) {
   const rows = (await pool.query(
     'SELECT m.role,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.user_id=$1 ORDER BY m.id DESC LIMIT 40', [uid])).rows.reverse();
@@ -194,45 +186,89 @@ async function updateMemory(uid) {
   const out = await callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }]);
   await pool.query('INSERT INTO user_memory(user_id,facts,updated_at) VALUES($1,$2,now()) ON CONFLICT (user_id) DO UPDATE SET facts=$2, updated_at=now()', [uid, String(out).slice(0, 4000)]);
 }
-
 app.get('/api/memory', auth, wrap(async (req, res) => res.json({ facts: await getMemory(req.user.id) })));
-
-app.post('/api/tts', auth, wrap(async (req, res) => {
-  const text = String((req.body && req.body.text) || '').trim().slice(0, 1500);
-  if (!text) return res.status(400).json({ error: 'مفيش نص' });
-  if (limit('tts' + req.user.id, 15, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
+async function geminiTtsWav(text) {
   const key = process.env.GEMINI_API_KEY;
-  if (!key) return res.status(503).json({ error: 'الخدمة لسه مش متفعلة' });
+  if (!key) throw new Error('NO_KEY');
   const body = {
-    contents: [{ parts: [{ text: 'اقرأ النص التالي بصوت طبيعي وواضح بالعامية المصرية:\n' + text }] }],
+    contents: [{ parts: [{ text: 'اقرأ النص التالي بصوت طبيعي وواضح بالعامية المصرية:\n' + String(text).slice(0, 1500) }] }],
     generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } } },
   };
   const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    console.error('tts', r.status, (j.error && j.error.message) || '');
-    return res.status(503).json({ error: r.status === 429 ? 'الحد اليومي للصوت خلص، جرب بعد شوية' : 'الصوت مش متاح دلوقتي' });
-  }
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'tts error'); e.status = r.status; throw e; }
   const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
   const part = parts.find(x => x.inlineData || x.inline_data);
-  if (!part) return res.status(503).json({ error: 'مفيش صوت في الرد' });
+  if (!part) throw new Error('NO_AUDIO');
   const inline = part.inlineData || part.inline_data;
   const mime = inline.mimeType || inline.mime_type || 'audio/L16;rate=24000';
   const rate = Number((/rate=(\d+)/.exec(mime) || [])[1] || 24000);
-  const wav = pcmToWav(Buffer.from(inline.data, 'base64'), rate, 1, 16);
-  res.setHeader('Content-Type', 'audio/wav');
-  res.setHeader('Content-Length', String(wav.length));
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(wav);
+  return pcmToWav(Buffer.from(inline.data, 'base64'), rate, 1, 16);
+}
+app.post('/api/tts', auth, wrap(async (req, res) => {
+  const text = String((req.body && req.body.text) || '').trim().slice(0, 1500);
+  if (!text) return res.status(400).json({ error: 'مفيش نص' });
+  if (limit('tts' + req.user.id, 15, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
+  try {
+    const wav = await geminiTtsWav(text);
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Content-Length', String(wav.length));
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(wav);
+  } catch (e) {
+    console.error('tts', e.status, e.message);
+    if (e.message === 'NO_KEY') return res.status(503).json({ error: 'الخدمة لسه مش متفعلة' });
+    return res.status(503).json({ error: e.status === 429 ? 'الحد اليومي للصوت خلص، جرب بعد شوية' : 'الصوت مش متاح دلوقتي' });
+  }
 }));
-
 function drawPrompt(text) {
-  const m = /^\s*(?:ارسم|ارسملي|ارسم ليا|ارسم لى|صمم|اعمللي صورة|اعمل صورة|صورلي|صور لي|ارسملى)\s+([\s\S]+)$/.exec(text);
+  const m = /^\s*(?:ارسم|ارسملي|ارسم ليا|ارسم لى|صمم|صمملي|اعمللي صورة|اعمل صورة|صورلي|صور لي|ارسملى)\s+([\s\S]+)$/.exec(text);
   return m ? m[1].trim() : null;
 }
-
+function isEditIntent(text) {
+  return /^\s*(?:عدل|عدّل|غير|غيّر|بدل|بدّل|شيل|امسح|احذف|اضف|أضف|حط|لون|لوّن|خلي|خلّي|حول|حوّل|ارسم|صمم|اعمل|edit|change|remove|add|replace|make|turn)\b/i.test(text);
+}
+async function generateOrEditImage(prompt, att) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('NO_KEY');
+  const input = [{ type: 'text', text: prompt }];
+  if (att && att.data) {
+    input.push({ type: 'image', mime_type: att.mime || 'image/jpeg', data: att.data });
+  }
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },
+    body: JSON.stringify({ model: IMAGE_MODEL, input }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'image error'); e.status = r.status; throw e; }
+  const outImg = j.output_image || (Array.isArray(j.outputs) && j.outputs.find(o => o.type === 'image' && o.data));
+  if (!outImg || !outImg.data) throw new Error('EMPTY_IMAGE');
+  const mime = outImg.mime_type || 'image/png';
+  const buf = Buffer.from(outImg.data, 'base64');
+  const id = crypto.randomBytes(12).toString('hex');
+  await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
+  return { id, url: '/api/images/' + id, mime, buf };
+}
+app.get('/api/images/:id', wrap(async (req, res) => {
+  const r = await pool.query('SELECT mime,data FROM generated_images WHERE id=$1', [req.params.id]);
+  if (!r.rows[0]) return res.sendStatus(404);
+  res.setHeader('Content-Type', r.rows[0].mime);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.end(r.rows[0].data);
+}));
+function shouldUseSearch(agent, text) {
+  if (agent === 'researcher') return true;
+  return /(?:النهارده|اليوم|سعر|اسعار|أسعار|دولار|ذهب|أخبار|اخبار|مباراة|ماتش|الطقس|توقعات|حاليا|حاليًا|2026|2025)/i.test(text || '');
+}
+async function getStoredImageAtt(id) {
+  if (!id) return null;
+  const r = await pool.query('SELECT mime,data FROM generated_images WHERE id=$1', [id]);
+  if (!r.rows[0]) return null;
+  return { mime: r.rows[0].mime, data: Buffer.from(r.rows[0].data).toString('base64') };
+}
 app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   if (limit('ms' + req.user.id, 30, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
   const content = String((req.body && req.body.content) || '').trim().slice(0, 8000);
@@ -245,26 +281,31 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   const stored = (att ? '[ملف مرفق] ' : '') + content;
   await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'user', stored]);
   const dp = drawPrompt(content);
-  if (dp && !att) {
-    let en = dp;
+  let editAtt = att && att.mime.startsWith('image/') && content && isEditIntent(content) ? att : null;
+  if (!att && content && isEditIntent(content) && !dp) {
+    const prevImg = await pool.query("SELECT content FROM messages WHERE conversation_id=$1 AND role='assistant' AND content LIKE '%[img]/api/images/%' ORDER BY id DESC LIMIT 1", [c.rows[0].id]);
+    const mImg = prevImg.rows[0] && /\/api\/images\/([a-f0-9]+)/.exec(prevImg.rows[0].content);
+    if (mImg) editAtt = await getStoredImageAtt(mImg[1]);
+  }
+  if ((dp && !att) || editAtt) {
     try {
-      en = await callGemini('حوّل طلب الرسم ده لعبارة إنجليزية واحدة قصيرة (أقل من 60 كلمة) توصف الصورة بدقة لموديل توليد صور. رجّع العبارة الإنجليزية بس بدون أي كلام تاني.', [{ role: 'user', content: dp }]);
-      en = String(en).replace(/["\n]+/g, ' ').trim().slice(0, 300);
-    } catch (e) { console.error('draw-translate', e.message); }
-    if (!en || en.length < 3) en = dp;
-    const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1e6);
-    const reply = 'دي الصورة اللي طلبتها 🎨\n[img]' + url;
-    await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'assistant', reply]);
-    let t2 = c.rows[0].title;
-    if (t2 === 'محادثة جديدة') t2 = content.slice(0, 40);
-    await pool.query('UPDATE conversations SET updated_at=now(), title=$2 WHERE id=$1', [c.rows[0].id, t2]);
-    return res.json({ reply, image: url, title: t2 });
+      const img = await generateOrEditImage(editAtt ? content : dp, editAtt || null);
+      const reply = (editAtt ? 'تم تعديل الصورة ✨\n[img]' : 'دي الصورة اللي طلبتها 🎨\n[img]') + img.url;
+      await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'assistant', reply]);
+      let t2 = c.rows[0].title;
+      if (t2 === 'محادثة جديدة') t2 = (content || 'صورة').slice(0, 40);
+      await pool.query('UPDATE conversations SET updated_at=now(), title=$2 WHERE id=$1', [c.rows[0].id, t2]);
+      return res.json({ reply, image: img.url, title: t2 });
+    } catch (e) {
+      console.error('image-gen', e.status, e.message);
+      return res.status(503).json({ error: e.status === 429 ? 'الحد المسموح للصور خلص دلوقتي، جرب بعد شوية' : 'تعذر توليد أو تعديل الصورة دلوقتي' });
+    }
   }
   const hist = (await pool.query('SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=$1 ORDER BY id DESC LIMIT 30) t ORDER BY id', [c.rows[0].id])).rows;
   const mem = await getMemory(req.user.id).catch(() => '');
   let reply;
   try {
-    reply = await callGemini(withMemory(AGENTS[c.rows[0].agent].sys, mem), hist, att);
+    reply = await callGemini(withMemory(AGENTS[c.rows[0].agent].sys, mem), hist, att, shouldUseSearch(c.rows[0].agent, content));
   } catch (e) {
     console.error('gemini', e.status, e.message);
     let msg = 'الخدمة مشغولة دلوقتي، جرب تاني بعد شوية.';
@@ -281,7 +322,6 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   await pool.query('UPDATE conversations SET updated_at=now(), title=$2 WHERE id=$1', [c.rows[0].id, title]);
   res.json({ reply, title });
 }));
-
 app.get('/api/admin/stats', auth, wrap(async (req, res) => {
   if (!req.user.is_admin) return res.status(403).json({ error: 'غير مسموح' });
   const q = async s => (await pool.query(s)).rows[0].c;
@@ -292,16 +332,95 @@ app.get('/api/admin/stats', auth, wrap(async (req, res) => {
     messages: await q('SELECT count(*)::int c FROM messages'),
     waUsers: await q('SELECT count(*)::int c FROM wa_users'),
     waMessages: await q('SELECT count(*)::int c FROM wa_messages'),
+    tgUsers: await q('SELECT count(*)::int c FROM tg_users'),
+    tgMessages: await q('SELECT count(*)::int c FROM tg_messages'),
     messagesToday: await q("SELECT count(*)::int c FROM messages WHERE created_at > now() - interval '1 day'"),
   });
 }));
-
-
-// ---------- WhatsApp Cloud API ----------
-const WA_ORDER = ['assistant', 'researcher', 'writer', 'apphelper'];
-function waMenu() {
-  return 'أهلا بيك في *' + BRAND + '* 👋\nاختار المساعد برقمه:\n' + WA_ORDER.map((k, i) => (i + 1) + '. ' + AGENTS[k].icon + ' ' + AGENTS[k].name + ' - ' + AGENTS[k].desc).join('\n') + '\n\nاكتب *جديد* عشان تبدأ محادثة من الصفر، و*قائمة* عشان ترجع للقايمة دي.';
+// ---------- Shared Messaging Bot Core (WhatsApp + Telegram) ----------
+const BOT_ORDER = ['assistant', 'researcher', 'writer', 'apphelper'];
+const BOT_CHANNELS = {
+  wa: { users: 'wa_users', messages: 'wa_messages', idCol: 'phone', msgIdCol: 'wamid', label: 'واتساب', hint: 'الرد هيتبعت على واتساب: اكتب نص عادي قصير نسبيا، وممكن تستخدم *نجمة* للخط العريض.' },
+  tg: { users: 'tg_users', messages: 'tg_messages', idCol: 'chat_id', msgIdCol: 'tg_msg_id', label: 'تيليجرام', hint: 'الرد هيتبعت على تيليجرام: اكتب نص عادي واضح ومختصر.' },
+};
+function botMenu() {
+  return 'أهلا بيك في *' + BRAND + '* 👋\nاختار المساعد برقمه:\n' + BOT_ORDER.map((k, i) => (i + 1) + '. ' + AGENTS[k].icon + ' ' + AGENTS[k].name + ' - ' + AGENTS[k].desc).join('\n') + '\n\nاكتب *جديد* عشان تبدأ محادثة من الصفر، و*قائمة* عشان ترجع للقايمة دي.';
 }
+async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio }) {
+  const cfg = BOT_CHANNELS[channel];
+  const uid = String(userId);
+  const hasImage = mediaAtt && mediaAtt.mime && mediaAtt.mime.startsWith('image/');
+  console.log(channel, 'handle', uid, isText ? 'text' : (mediaAtt ? mediaAtt.mime : 'non-text'), msgId);
+  const ins = await pool.query(
+    `INSERT INTO ${cfg.messages}(${cfg.idCol},role,content,${cfg.msgIdCol}) VALUES($1,$2,$3,$4) ON CONFLICT (${cfg.msgIdCol}) DO NOTHING RETURNING id`,
+    [uid, 'user', isText ? rawText : (mediaAtt ? '[مرفق: ' + mediaAtt.mime + '] ' + rawText : '[غير نصي]'), msgId]
+  );
+  if (!ins.rows[0]) return;
+  await pool.query(
+    `INSERT INTO ${cfg.users}(${cfg.idCol},name) VALUES($1,$2) ON CONFLICT (${cfg.idCol}) DO UPDATE SET last_seen=now(), name=COALESCE(EXCLUDED.name, ${cfg.users}.name)`,
+    [uid, userName || null]
+  );
+  const u = (await pool.query(`SELECT * FROM ${cfg.users} WHERE ${cfg.idCol}=$1`, [uid])).rows[0];
+  if (u.blocked) return;
+  if (!isText && !mediaAtt) return send(uid, 'ابعت رسالة نصية، صورة، رسالة صوتية، أو ملف PDF.');
+  const text = (rawText || '').trim();
+  const normalizedNum = text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+  const n = parseInt(normalizedNum, 10);
+  if (!mediaAtt && /^(\/start|\/menu|قائمة|القائمة|menu|start|hi|hello|مرحبا|السلام عليكم)$/i.test(text)) {
+    return sendMenu ? sendMenu(uid) : send(uid, botMenu());
+  }
+  if (!mediaAtt && String(n) === normalizedNum && n >= 1 && n <= BOT_ORDER.length) {
+    const k = BOT_ORDER[n - 1];
+    await pool.query(`UPDATE ${cfg.users} SET agent=$2 WHERE ${cfg.idCol}=$1`, [uid, k]);
+    await pool.query(`DELETE FROM ${cfg.messages} WHERE ${cfg.idCol}=$1 AND id<=(SELECT max(id) FROM ${cfg.messages} WHERE ${cfg.idCol}=$1)`, [uid]);
+    return send(uid, AGENTS[k].icon + ' *' + AGENTS[k].name + '* جاهز. اكتب طلبك.');
+  }
+  if (!mediaAtt && /^(\/new|جديد|new)$/i.test(text)) {
+    await pool.query(`DELETE FROM ${cfg.messages} WHERE ${cfg.idCol}=$1`, [uid]);
+    return send(uid, 'بدأنا محادثة جديدة. اكتب طلبك.');
+  }
+  const dp = !mediaAtt ? drawPrompt(text) : null;
+  let editAtt = hasImage && text && isEditIntent(text) ? mediaAtt : null;
+  if (!mediaAtt && text && isEditIntent(text) && !dp && channel === 'tg' && u.last_image_id) {
+    editAtt = await getStoredImageAtt(u.last_image_id);
+  }
+  if ((dp || editAtt) && sendPhoto) {
+    if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
+    try {
+      const img = await generateOrEditImage(editAtt ? text : dp, editAtt || null);
+      if (channel === 'tg') await pool.query('UPDATE tg_users SET last_image_id=$2 WHERE chat_id=$1', [uid, img.id]);
+      await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', editAtt ? '[صورة معدلة]' : '[صورة مصممة]']);
+      return await sendPhoto(uid, img.buf, img.mime, editAtt ? 'تم تعديل الصورة ✨\n(تقدر تكتب أي تعديل تاني مباشرة!)' : 'دي الصورة اللي طلبتها 🎨\n(تقدر تكتبلي أي تعديل عليها مباشرة!)');
+    } catch (e) {
+      console.error(channel, 'img', e.status, e.message);
+      return send(uid, e.status === 429 ? 'الحد المسموح للصور خلص دلوقتي، جرب بعد شوية.' : 'تعذر تصميم أو تعديل الصورة دلوقتي.');
+    }
+  }
+  if (limit(channel + uid, 20, 60e3)) return send(uid, 'براحة شوية، جرب بعد دقيقة.');
+  const voiceMatch = !mediaAtt && /^(?:\/voice|بصوت)\s+([\s\S]+)$/i.exec(text);
+  const queryText = voiceMatch ? voiceMatch[1].trim() : text;
+  const hist = (await pool.query(`SELECT role,content FROM (SELECT id,role,content FROM ${cfg.messages} WHERE ${cfg.idCol}=$1 ORDER BY id DESC LIMIT 20) t ORDER BY id`, [uid])).rows;
+  if (mediaAtt && !text && hist.length) {
+    hist[hist.length - 1].content = mediaAtt.mime.startsWith('audio/') ? 'اسمع الرسالة الصوتية دي ورد عليها بشكل مفيد.' : 'اقرأ أو اشرح محتوى الملف ده باختصار ووضوح.';
+  } else if (voiceMatch && hist.length) {
+    hist[hist.length - 1].content = queryText;
+  }
+  let reply;
+  try { reply = await callGemini(AGENTS[u.agent].sys + ' ' + cfg.hint, hist, mediaAtt || null, shouldUseSearch(u.agent, queryText)); }
+  catch (e) {
+    console.error('gemini', e.status, e.message);
+    return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
+  }
+  await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
+  if (voiceMatch && sendAudio) {
+    try {
+      const wav = await geminiTtsWav(reply);
+      return await sendAudio(uid, wav, reply.slice(0, 900));
+    } catch (e) { console.error('tg tts', e.message); }
+  }
+  await send(uid, reply);
+}
+// ---------- WhatsApp Cloud API ----------
 async function waSend(to, text) {
   const token = process.env.WA_TOKEN, pid = process.env.WA_PHONE_ID;
   if (!token || !pid) { console.error('WA_TOKEN/WA_PHONE_ID missing'); return; }
@@ -316,39 +435,6 @@ async function waSend(to, text) {
     else console.log('wa out ok', to, r.status, c.length);
   }
 }
-async function waHandle(msg, name) {
-  const phone = msg.from;
-  console.log('wa handle', phone, msg.type, msg.id);
-  const ins = await pool.query('INSERT INTO wa_messages(phone,role,content,wamid) VALUES($1,$2,$3,$4) ON CONFLICT (wamid) DO NOTHING RETURNING id', [phone, 'user', msg.type === 'text' ? msg.text.body : '[' + msg.type + ']', msg.id]);
-  if (!ins.rows[0]) return; // duplicate delivery
-  await pool.query('INSERT INTO wa_users(phone,name) VALUES($1,$2) ON CONFLICT (phone) DO UPDATE SET last_seen=now(), name=COALESCE(EXCLUDED.name, wa_users.name)', [phone, name || null]);
-  const u = (await pool.query('SELECT agent,blocked FROM wa_users WHERE phone=$1', [phone])).rows[0];
-  if (u.blocked) return;
-  if (msg.type !== 'text') return waSend(phone, 'أنا بفهم الرسايل النصية بس حاليا. اكتب سؤالك كتابة.');
-  const text = msg.text.body.trim();
-  const n = parseInt(text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)), 10);
-  if (/^(قائمة|القائمة|menu|start|hi|hello|مرحبا|السلام عليكم)$/i.test(text)) return waSend(phone, waMenu());
-  if (String(n) === text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)) && n >= 1 && n <= WA_ORDER.length) {
-    const k = WA_ORDER[n - 1];
-    await pool.query('UPDATE wa_users SET agent=$2 WHERE phone=$1', [phone, k]);
-    await pool.query("DELETE FROM wa_messages WHERE phone=$1 AND id<=(SELECT max(id) FROM wa_messages WHERE phone=$1)", [phone]);
-    return waSend(phone, AGENTS[k].icon + ' *' + AGENTS[k].name + '* جاهز. اكتب طلبك.');
-  }
-  if (/^(جديد|new)$/i.test(text)) {
-    await pool.query('DELETE FROM wa_messages WHERE phone=$1', [phone]);
-    return waSend(phone, 'بدأنا محادثة جديدة. اكتب طلبك.');
-  }
-  if (limit('wa' + phone, 20, 60e3)) return waSend(phone, 'براحة شوية، جرب بعد دقيقة.');
-  const hist = (await pool.query('SELECT role,content FROM (SELECT id,role,content FROM wa_messages WHERE phone=$1 ORDER BY id DESC LIMIT 20) t ORDER BY id', [phone])).rows;
-  let reply;
-  try { reply = await callGemini(AGENTS[u.agent].sys + ' الرد هيتبعت على واتساب: اكتب نص عادي قصير نسبيا، وممكن تستخدم *نجمة* للخط العريض.', hist); }
-  catch (e) {
-    console.error('gemini', e.status, e.message);
-    return waSend(phone, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
-  }
-  await pool.query('INSERT INTO wa_messages(phone,role,content) VALUES($1,$2,$3)', [phone, 'assistant', reply]);
-  await waSend(phone, reply);
-}
 app.get('/webhook', (req, res) => {
   console.log('wa verify', req.query['hub.mode'], String(req.query['hub.verify_token']).slice(0,6));
   if (req.query['hub.mode'] === 'subscribe' && process.env.WA_VERIFY_TOKEN && req.query['hub.verify_token'] === process.env.WA_VERIFY_TOKEN) return res.status(200).send(req.query['hub.challenge']);
@@ -361,16 +447,140 @@ app.post('/webhook', (req, res) => {
     for (const en of req.body.entry || []) for (const ch of en.changes || []) {
       const v = ch.value || {};
       const names = {}; (v.contacts || []).forEach(c => { names[c.wa_id] = c.profile && c.profile.name; });
-      for (const m of v.messages || []) waHandle(m, names[m.from]).catch(e => console.error('wa', e));
+      for (const m of v.messages || []) {
+        botHandle({
+          channel: 'wa',
+          userId: m.from,
+          userName: names[m.from],
+          msgId: m.id,
+          isText: m.type === 'text',
+          rawText: m.type === 'text' ? m.text.body : '',
+          send: waSend,
+        }).catch(e => console.error('wa', e));
+      }
     }
   } catch (e) { console.error(e); }
 });
-
-// ---------- Telegram ----------
-require('./telegram')(app, { pool, callGemini, AGENTS, BRAND });
-
+// ---------- Telegram Bot API ----------
+const TG_SECRET = process.env.TG_WEBHOOK_SECRET || crypto.createHmac('sha256', SECRET).update('tg-webhook').digest('hex').slice(0, 32);
+async function tgApi(method, payload) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return null;
+  const r = await fetch('https://api.telegram.org/bot' + token + '/' + method, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  if (!r.ok) console.error('tg', method, r.status, await r.text().catch(() => ''));
+  return r;
+}
+async function tgSend(chatId, text) {
+  const chunks = [];
+  for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
+  for (const c of chunks) await tgApi('sendMessage', { chat_id: chatId, text: c });
+}
+async function tgSendMenu(chatId) {
+  const rows = [];
+  for (let i = 0; i < BOT_ORDER.length; i += 2) {
+    rows.push(BOT_ORDER.slice(i, i + 2).map(k => ({ text: AGENTS[k].icon + ' ' + AGENTS[k].name, callback_data: 'agent:' + k })));
+  }
+  rows.push([{ text: '🆕 محادثة جديدة', callback_data: 'new' }]);
+  const text = 'أهلا بيك في ' + BRAND + ' 👋\nاختار المساعد من الأزرار، أو ابعت:\n• *ارسم/صمم ...* لتصميم صورة\n• صورة + وصف لتعديلها\n• رسالة صوتية أو *بصوت ...* للرد الصوتي\n• ملف PDF لتلخيصه أو ترجمته';
+  await tgApi('sendMessage', { chat_id: chatId, text, reply_markup: { inline_keyboard: rows } });
+}
+async function tgSendPhoto(chatId, buf, mime, caption) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return;
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  if (caption) fd.append('caption', caption);
+  fd.append('photo', new Blob([buf], { type: mime || 'image/png' }), 'image.png');
+  const r = await fetch('https://api.telegram.org/bot' + token + '/sendPhoto', { method: 'POST', body: fd });
+  if (!r.ok) console.error('tg sendPhoto', r.status, await r.text().catch(() => ''));
+}
+async function tgSendAudio(chatId, buf, caption) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return;
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  if (caption) fd.append('caption', caption);
+  fd.append('audio', new Blob([buf], { type: 'audio/wav' }), 'reply.wav');
+  const r = await fetch('https://api.telegram.org/bot' + token + '/sendAudio', { method: 'POST', body: fd });
+  if (!r.ok) console.error('tg sendAudio', r.status, await r.text().catch(() => ''));
+}
+async function tgDownloadFile(fileId, fallbackMime) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token || !fileId) return null;
+  const r1 = await fetch('https://api.telegram.org/bot' + token + '/getFile?file_id=' + encodeURIComponent(fileId));
+  const j1 = await r1.json().catch(() => ({}));
+  if (!j1.ok || !j1.result || !j1.result.file_path) return null;
+  const r2 = await fetch('https://api.telegram.org/file/bot' + token + '/' + j1.result.file_path);
+  if (!r2.ok) return null;
+  const buf = Buffer.from(await r2.arrayBuffer());
+  if (buf.length > 8 * 1024 * 1024) return null;
+  const p = j1.result.file_path.toLowerCase();
+  const mime = fallbackMime || (p.endsWith('.png') ? 'image/png' : p.endsWith('.pdf') ? 'application/pdf' : p.endsWith('.oga') || p.endsWith('.ogg') ? 'audio/ogg' : 'image/jpeg');
+  return { mime, data: buf.toString('base64') };
+}
+app.post('/tg-webhook', (req, res) => {
+  if (req.headers['x-telegram-bot-api-secret-token'] !== TG_SECRET) return res.sendStatus(403);
+  res.sendStatus(200);
+  const cb = req.body && req.body.callback_query;
+  if (cb && cb.message && cb.message.chat) {
+    const cid = String(cb.message.chat.id), data = cb.data || '';
+    (async () => {
+      await tgApi('answerCallbackQuery', { callback_query_id: cb.id });
+      if (data === 'new') {
+        await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]);
+        return tgSend(cid, 'بدأنا محادثة جديدة. اكتب طلبك.');
+      }
+      if (data.startsWith('agent:') && AGENTS[data.slice(6)]) {
+        const k = data.slice(6);
+        await pool.query('INSERT INTO tg_users(chat_id,agent) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET agent=$2, last_seen=now()', [cid, k]);
+        await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]);
+        return tgSend(cid, AGENTS[k].icon + ' ' + AGENTS[k].name + ' جاهز. اكتب طلبك.');
+      }
+    })().catch(e => console.error('tg cb', e));
+    return;
+  }
+  const m = req.body && req.body.message;
+  if (!m || !m.chat) return;
+  const fullName = [m.from && m.from.first_name, m.from && m.from.last_name].filter(Boolean).join(' ');
+  const bestPhoto = Array.isArray(m.photo) && m.photo.length ? m.photo[m.photo.length - 1] : null;
+  const voiceFile = m.voice || m.audio;
+  const docFile = m.document && m.document.mime_type && (m.document.mime_type === 'application/pdf' || m.document.mime_type.startsWith('image/')) ? m.document : null;
+  (async () => {
+    let mediaAtt = null;
+    if (bestPhoto) mediaAtt = await tgDownloadFile(bestPhoto.file_id);
+    else if (voiceFile) mediaAtt = await tgDownloadFile(voiceFile.file_id, voiceFile.mime_type || 'audio/ogg');
+    else if (docFile) mediaAtt = await tgDownloadFile(docFile.file_id, docFile.mime_type);
+    await botHandle({
+      channel: 'tg',
+      userId: m.chat.id,
+      userName: fullName || (m.from && m.from.username) || null,
+      msgId: m.message_id,
+      isText: typeof m.text === 'string',
+      rawText: m.text || m.caption || '',
+      mediaAtt,
+      send: tgSend,
+      sendMenu: tgSendMenu,
+      sendPhoto: tgSendPhoto,
+      sendAudio: tgSendAudio,
+    });
+  })().catch(e => console.error('tg', e));
+});
+async function setupTelegramWebhook() {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+  if (!token || !baseUrl) return;
+  try {
+    const r = await fetch('https://api.telegram.org/bot' + token + '/setWebhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: baseUrl + '/tg-webhook', secret_token: TG_SECRET, drop_pending_updates: true }),
+    });
+    console.log('tg setWebhook', r.status, await r.text().catch(() => ''));
+  } catch (e) { console.error('tg setWebhook err', e.message); }
+}
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-
 const port = process.env.PORT || 3000;
-initDb().then(() => app.listen(port, () => console.log('up on', port))).catch(e => { console.error(e); process.exit(1); });
+initDb().then(() => app.listen(port, () => { console.log('up on', port); setupTelegramWebhook(); })).catch(e => { console.error(e); process.exit(1); });
