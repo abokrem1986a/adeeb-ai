@@ -294,22 +294,45 @@ function isEditIntent(text) {
 
 async function generateOrEditImage(prompt, att) {
   const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('NO_KEY');
-  const input = [{ type: 'text', text: prompt }];
-  if (att && att.data) {
-    input.push({ type: 'image', mime_type: att.mime || 'image/jpeg', data: att.data });
+  if (key) {
+    const input = [{ type: 'text', text: prompt }];
+    if (att && att.data) {
+      input.push({ type: 'image', mime_type: att.mime || 'image/jpeg', data: att.data });
+    }
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },
+      body: JSON.stringify({ model: IMAGE_MODEL, input }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const outImg = j.output_image || (Array.isArray(j.outputs) && j.outputs.find(o => o.type === 'image' && o.data));
+      if (outImg && outImg.data) {
+        const mime = outImg.mime_type || 'image/png';
+        const buf = Buffer.from(outImg.data, 'base64');
+        const id = crypto.randomBytes(12).toString('hex');
+        await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
+        return { id, url: '/api/images/' + id, mime, buf };
+      }
+    } else {
+      console.error('gemini-img fallback', r.status, (j.error && j.error.message) || '');
+      if (att) { const e = new Error((j.error && j.error.message) || 'image error'); e.status = r.status; throw e; }
+    }
+  } else if (att) {
+    throw new Error('NO_KEY');
   }
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },
-    body: JSON.stringify({ model: IMAGE_MODEL, input }),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'image error'); e.status = r.status; throw e; }
-  const outImg = j.output_image || (Array.isArray(j.outputs) && j.outputs.find(o => o.type === 'image' && o.data));
-  if (!outImg || !outImg.data) throw new Error('EMPTY_IMAGE');
-  const mime = outImg.mime_type || 'image/png';
-  const buf = Buffer.from(outImg.data, 'base64');
+  // Free fallback for text-to-image when Gemini image quota is 0 / 429
+  let en = prompt;
+  try {
+    en = await callChat('Translate this image prompt to one concise English prompt (under 60 words). Return ONLY the English prompt.', [{ role: 'user', content: prompt }], null, false);
+    en = String(en).replace(/["\n]+/g, ' ').trim().slice(0, 300);
+  } catch (e) { console.error('img-tr', e.message); }
+  if (!en || en.length < 3) en = prompt;
+  const pUrl = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1e6);
+  const pr = await fetch(pUrl);
+  if (!pr.ok) { const e = new Error('pollinations ' + pr.status); e.status = pr.status; throw e; }
+  const buf = Buffer.from(await pr.arrayBuffer());
+  const mime = pr.headers.get('content-type') || 'image/jpeg';
   const id = crypto.randomBytes(12).toString('hex');
   await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
   return { id, url: '/api/images/' + id, mime, buf };
