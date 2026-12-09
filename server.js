@@ -170,7 +170,7 @@ async function callOpenRouter(system, history) {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer ' + OPENROUTER_KEY,
       'HTTP-Referer': process.env.PUBLIC_URL || 'https://adeeb-ai.onrender.com',
-      'X-Title': BRAND,
+      'X-Title': 'adeeb-ai',
     },
     body: JSON.stringify({ model: OPENROUTER_MODEL, messages, temperature: 0.8, max_tokens: 4096 }),
   });
