@@ -289,7 +289,7 @@ function drawPrompt(text) {
 }
 
 function isEditIntent(text) {
-  return /^\s*(?:عدل|عدّل|غير|غيّر|بدل|بدّل|شيل|امسح|احذف|اضف|أضف|حط|لون|لوّن|خلي|خلّي|حول|حوّل|ارسم|صمم|اعمل|edit|change|remove|add|replace|make|turn)\b/i.test(text);
+  return /^\s*(?:عدل|عدّل|عدله|عدلها|عدّله|عدّلها|غير|غيّر|غيره|غيرها|بدل|بدّل|شيل|شيله|شيلها|امسح|احذف|اضف|أضف|حط|حطله|حطلها|لون|لوّن|لونه|لونها|خلي|خلّي|خليه|خليها|حول|حوّل|حوله|حولها|اعمله|اعملها|ارسم|صمم|اعمل|edit|change|remove|add|replace|make|turn)(?=\s|$)/i.test(text);
 }
 
 async function generateOrEditImage(prompt, att) {
@@ -316,16 +316,17 @@ async function generateOrEditImage(prompt, att) {
       }
     } else {
       console.error('gemini-img fallback', r.status, (j.error && j.error.message) || '');
-      if (att) { const e = new Error((j.error && j.error.message) || 'image error'); e.status = r.status; throw e; }
     }
-  } else if (att) {
-    throw new Error('NO_KEY');
   }
-  // Free fallback for text-to-image when Gemini image quota is 0 / 429
+  // Free fallback (text-to-image OR vision-guided image edit -> Pollinations)
   let en = prompt;
   try {
-    en = await callChat('Translate this image prompt to one concise English prompt (under 60 words). Return ONLY the English prompt.', [{ role: 'user', content: prompt }], null, false);
-    en = String(en).replace(/["\n]+/g, ' ').trim().slice(0, 300);
+    if (att && att.data && key) {
+      en = await callGemini('Describe this image and apply this exact edit: "' + prompt + '". Write one detailed English image-generation prompt (under 80 words) describing the final edited image while keeping the main subject and style consistent. Return ONLY the English prompt.', [{ role: 'user', content: prompt }], att, false);
+    } else {
+      en = await callChat('Translate this image prompt to one concise English prompt (under 60 words). Return ONLY the English prompt.', [{ role: 'user', content: prompt }], null, false);
+    }
+    en = String(en).replace(/["\n]+/g, ' ').trim().slice(0, 350);
   } catch (e) { console.error('img-tr', e.message); }
   if (!en || en.length < 3) en = prompt;
   const pUrl = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1e6);
