@@ -366,6 +366,9 @@ app.post('/webhook', (req, res) => {
   } catch (e) { console.error(e); }
 });
 
+// ---------- Telegram ----------
+require('./telegram')(app, { pool, callGemini, AGENTS, BRAND });
+
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
