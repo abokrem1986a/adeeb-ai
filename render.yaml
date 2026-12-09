@@ -30,3 +30,7 @@ services:
         value: https://adeeb-ai.onrender.com
       - key: TG_WEBHOOK_URL
         value: https://adeeb-ai.onrender.com
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        sync: false
