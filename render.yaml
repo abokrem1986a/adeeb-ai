@@ -20,3 +20,9 @@ services:
         sync: false
       - key: WA_VERIFY_TOKEN
         generateValue: true
+      - key: TG_TOKEN
+        sync: false
+      - key: TG_SECRET
+        generateValue: true
+      - key: PUBLIC_URL
+        value: https://adeeb-ai.onrender.com
