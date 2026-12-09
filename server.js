@@ -157,6 +157,46 @@ async function callGemini(system, history, attach, useSearch) {
   if (!text) throw new Error('EMPTY');
   return text;
 }
+// ---------- OpenRouter (primary for text chat) ----------
+const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
+const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || '').trim(); // set OPENROUTER_MODEL to pick the model; empty = Gemini
+async function callOpenRouter(system, history) {
+  const messages = [{ role: 'system', content: system }].concat(
+    history.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))
+  );
+  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + OPENROUTER_KEY,
+      'HTTP-Referer': process.env.PUBLIC_URL || 'https://adeeb-ai.onrender.com',
+      'X-Title': BRAND,
+    },
+    body: JSON.stringify({ model: OPENROUTER_MODEL, messages, temperature: 0.8, max_tokens: 4096 }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'openrouter error'); e.status = r.status; throw e; }
+  const txt = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+  if (!txt) throw new Error('EMPTY');
+  return String(txt).trim();
+}
+// Text chat goes to OpenRouter when a key is set; media, PDFs, voice and live search stay on Gemini,
+// and any OpenRouter failure falls back to Gemini so chat never stops.
+async function callChat(system, history, attach, useSearch, tag) {
+  const media = Boolean(attach && attach.data);
+  if (OPENROUTER_KEY && OPENROUTER_MODEL && !media && !useSearch) {
+    try {
+      const out = await callOpenRouter(system, history);
+      console.log('chat provider: openrouter', OPENROUTER_MODEL, tag || '');
+      return out;
+    } catch (e) {
+      console.error('chat provider: openrouter failed', e.status, e.message, '-> fallback gemini', tag || '');
+    }
+  }
+  const out = await callGemini(system, history, attach, useSearch);
+  console.log('chat provider: gemini', MODEL, tag || '');
+  return out;
+}
 function pcmToWav(pcm, rate, ch, bits) {
   const byteRate = rate * ch * bits / 8, blockAlign = ch * bits / 8;
   const h = Buffer.alloc(44);
@@ -305,7 +345,7 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   const mem = await getMemory(req.user.id).catch(() => '');
   let reply;
   try {
-    reply = await callGemini(withMemory(AGENTS[c.rows[0].agent].sys, mem), hist, att, shouldUseSearch(c.rows[0].agent, content));
+    reply = await callChat(withMemory(AGENTS[c.rows[0].agent].sys, mem), hist, att, shouldUseSearch(c.rows[0].agent, content), 'web');
   } catch (e) {
     console.error('gemini', e.status, e.message);
     let msg = 'الخدمة مشغولة دلوقتي، جرب تاني بعد شوية.';
@@ -406,7 +446,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     hist[hist.length - 1].content = queryText;
   }
   let reply;
-  try { reply = await callGemini(AGENTS[u.agent].sys + ' ' + cfg.hint, hist, mediaAtt || null, shouldUseSearch(u.agent, queryText)); }
+  try { reply = await callChat(AGENTS[u.agent].sys + ' ' + cfg.hint, hist, mediaAtt || null, shouldUseSearch(u.agent, queryText), channel); }
   catch (e) {
     console.error('gemini', e.status, e.message);
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
