@@ -587,34 +587,32 @@ async function tgDownloadFile(fileId, fallbackMime) {
   const mime = fallbackMime || (p.endsWith('.png') ? 'image/png' : p.endsWith('.pdf') ? 'application/pdf' : p.endsWith('.oga') || p.endsWith('.ogg') ? 'audio/ogg' : 'image/jpeg');
   return { mime, data: buf.toString('base64') };
 }
-app.post('/tg-webhook', (req, res) => {
+app.post('/tg-webhook', wrap(async (req, res) => {
   if (req.headers['x-telegram-bot-api-secret-token'] !== TG_SECRET) return res.sendStatus(403);
-  res.sendStatus(200);
   const cb = req.body && req.body.callback_query;
   if (cb && cb.message && cb.message.chat) {
     const cid = String(cb.message.chat.id), data = cb.data || '';
-    (async () => {
+    try {
       await tgApi('answerCallbackQuery', { callback_query_id: cb.id });
       if (data === 'new') {
         await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]);
-        return tgSend(cid, 'بدأنا محادثة جديدة. اكتب طلبك.');
-      }
-      if (data.startsWith('agent:') && AGENTS[data.slice(6)]) {
+        await tgSend(cid, 'بدأنا محادثة جديدة. اكتب طلبك.');
+      } else if (data.startsWith('agent:') && AGENTS[data.slice(6)]) {
         const k = data.slice(6);
         await pool.query('INSERT INTO tg_users(chat_id,agent) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET agent=$2, last_seen=now()', [cid, k]);
         await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]);
-        return tgSend(cid, AGENTS[k].icon + ' ' + AGENTS[k].name + ' جاهز. اكتب طلبك.');
+        await tgSend(cid, AGENTS[k].icon + ' ' + AGENTS[k].name + ' جاهز. اكتب طلبك.');
       }
-    })().catch(e => console.error('tg cb', e));
-    return;
+    } catch (e) { console.error('tg cb', e); }
+    return res.sendStatus(200);
   }
   const m = req.body && req.body.message;
-  if (!m || !m.chat) return;
+  if (!m || !m.chat) return res.sendStatus(200);
   const fullName = [m.from && m.from.first_name, m.from && m.from.last_name].filter(Boolean).join(' ');
   const bestPhoto = Array.isArray(m.photo) && m.photo.length ? m.photo[m.photo.length - 1] : null;
   const voiceFile = m.voice || m.audio;
   const docFile = m.document && m.document.mime_type && (m.document.mime_type === 'application/pdf' || m.document.mime_type.startsWith('image/')) ? m.document : null;
-  (async () => {
+  try {
     let mediaAtt = null;
     if (bestPhoto) mediaAtt = await tgDownloadFile(bestPhoto.file_id);
     else if (voiceFile) mediaAtt = await tgDownloadFile(voiceFile.file_id, voiceFile.mime_type || 'audio/ogg');
@@ -632,8 +630,9 @@ app.post('/tg-webhook', (req, res) => {
       sendPhoto: tgSendPhoto,
       sendAudio: tgSendAudio,
     });
-  })().catch(e => console.error('tg', e));
-});
+  } catch (e) { console.error('tg', e); }
+  return res.sendStatus(200);
+}));
 async function setupTelegramWebhook(reqHost) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const hfUrl = process.env.SPACE_HOST ? 'https://' + process.env.SPACE_HOST : '';
