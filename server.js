@@ -7,6 +7,9 @@ const path = require('path');
 const app = express();
 app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+let dbReady = null;
+function ensureDb() { return dbReady || (dbReady = initDb().catch(e => { dbReady = null; throw e; })); }
+app.use((req, res, next) => { ensureDb().then(() => next()).catch(next); });
 
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
@@ -631,22 +634,34 @@ app.post('/tg-webhook', (req, res) => {
     });
   })().catch(e => console.error('tg', e));
 });
-async function setupTelegramWebhook() {
+async function setupTelegramWebhook(reqHost) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
-  const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
-  if (!token || !baseUrl) return;
+  const hfUrl = process.env.SPACE_HOST ? 'https://' + process.env.SPACE_HOST : '';
+  const vercelUrl = process.env.VERCEL_URL ? 'https://' + process.env.VERCEL_URL : '';
+  const reqUrl = reqHost ? 'https://' + reqHost : '';
+  const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || hfUrl || reqUrl || vercelUrl || '').replace(/\/+$/, '');
+  if (!token || !baseUrl) return { ok: false, reason: 'missing token or baseUrl' };
   try {
     const r = await fetch('https://api.telegram.org/bot' + token + '/setWebhook', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: baseUrl + '/tg-webhook', secret_token: TG_SECRET, drop_pending_updates: true }),
     });
-    console.log('tg setWebhook', r.status, await r.text().catch(() => ''));
-  } catch (e) { console.error('tg setWebhook err', e.message); }
+    const txt = await r.text().catch(() => '');
+    console.log('tg setWebhook', r.status, txt);
+    return { ok: r.ok, status: r.status, url: baseUrl + '/tg-webhook', body: txt };
+  } catch (e) { console.error('tg setWebhook err', e.message); return { ok: false, error: e.message }; }
 }
+
+app.get('/tg-setup', wrap(async (req, res) => {
+  res.json(await setupTelegramWebhook(req.headers['x-forwarded-host'] || req.headers.host));
+}));
 
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
 const port = process.env.PORT || 3000;
-initDb().then(() => app.listen(port, () => { console.log('up on', port); setupTelegramWebhook(); })).catch(e => { console.error(e); process.exit(1); });
+if (!process.env.VERCEL) {
+  ensureDb().then(() => app.listen(port, () => { console.log('up on', port); setupTelegramWebhook(); })).catch(e => { console.error(e); process.exit(1); });
+}
+module.exports = app;
