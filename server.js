@@ -3,11 +3,14 @@ const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const path = require('path');
+
 const app = express();
 app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'cognitivecomputations/dolphin-mistral-24b-venice-edition:free';
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-2.1';
 const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -15,12 +18,15 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : false,
 });
+
 const AGENTS = {
   assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت مساعد ذكاء اصطناعي عربي ودود اسمه "' + BRAND + '". اتكلم بلغة المستخدم (مصري مبسط لو كلمك بالمصري). اجاباتك واضحة ومختصرة ومفيدة. لا تذكر اسم أي شركة تانية كمطور لك.' },
   researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
   writer: { name: 'الكاتب', icon: '✍️', desc: 'مقالات وإعلانات ونصوص وحوارات', sys: 'أنت "الكاتب" في منصة "' + BRAND + '". بتكتب نصوص إبداعية وتسويقية ومقالات وإعلانات ورسائل بأسلوب جذاب وسليم لغويا. اسأل سؤال واحد فقط لو الطلب ناقص جدا، وإلا اكتب مباشرة.' },
   apphelper: { name: 'مساعد التطبيقات', icon: '📱', desc: 'أفكار وكود وخطوات لبناء تطبيقات ومواقع', sys: 'أنت "مساعد التطبيقات" في منصة "' + BRAND + '". بتساعد في تخطيط وبناء تطبيقات ومواقع: تقسيم المهام، كتابة كود شغال، شرح الأخطاء خطوة بخطوة بلغة بسيطة لمبتدئ. اكتب الكود داخل كتل كود.' },
+  bold: { name: 'الجريء', icon: '🔥', desc: 'صريح وجريء ومن غير تكلّف أو رسميات', sys: 'أنت "الجريء" في منصة "' + BRAND + '". بتتكلم بصراحة كاملة وبالمصري العفوي المباشر من غير أي رسميات أو وعظ أو تزمت. افهم هزار المستخدم وأسلوبه الجريء أو الساخر ورد عليه بنفس الروح الحرة والذكية من غير ما تعقّدها أو ترفض الكلام الفاضي.' },
 };
+
 async function initDb() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -45,6 +51,7 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
   `);
 }
+
 // --- sessions: signed token in cookie ---
 function sign(uid) {
   const exp = Date.now() + 30 * 24 * 3600 * 1000;
@@ -78,6 +85,7 @@ async function auth(req, res, next) {
   next();
 }
 const wrap = fn => (req, res) => fn(req, res).catch(e => { console.error(e); res.status(500).json({ error: 'حصل خطأ في السيرفر' }); });
+
 // simple rate limit
 const hits = new Map();
 function limit(key, max, ms) {
@@ -86,7 +94,9 @@ function limit(key, max, ms) {
   a.push(now); hits.set(key, a);
   return a.length > max;
 }
+
 app.get('/api/config', (req, res) => res.json({ brand: BRAND, agents: Object.fromEntries(Object.entries(AGENTS).map(([k, v]) => [k, { name: v.name, icon: v.icon, desc: v.desc }])) }));
+
 app.post('/api/signup', wrap(async (req, res) => {
   if (limit('su' + req.ip, 10, 3600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
   const { name, email, password } = req.body || {};
@@ -103,6 +113,7 @@ app.post('/api/signup', wrap(async (req, res) => {
   setCookie(res, sign(r.rows[0].id), 30 * 24 * 3600);
   res.json({ user: r.rows[0] });
 }));
+
 app.post('/api/login', wrap(async (req, res) => {
   if (limit('li' + req.ip, 20, 600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
   const { email, password } = req.body || {};
@@ -112,8 +123,10 @@ app.post('/api/login', wrap(async (req, res) => {
   setCookie(res, sign(u.id), 30 * 24 * 3600);
   res.json({ user: { id: u.id, email: u.email, name: u.name, is_admin: u.is_admin } });
 }));
+
 app.post('/api/logout', (req, res) => { setCookie(res, '', 0); res.json({ ok: true }); });
 app.get('/api/me', auth, (req, res) => res.json({ user: req.user }));
+
 app.get('/api/conversations', auth, wrap(async (req, res) => {
   const r = await pool.query('SELECT id,agent,title,updated_at FROM conversations WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 200', [req.user.id]);
   res.json({ conversations: r.rows });
@@ -133,6 +146,36 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   await pool.query('DELETE FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
 }));
+
+const SAFETY_RELAXED = [
+  'HARM_CATEGORY_HARASSMENT',
+  'HARM_CATEGORY_HATE_SPEECH',
+  'HARM_CATEGORY_SEXUALLY_EXPLICIT',
+  'HARM_CATEGORY_DANGEROUS_CONTENT',
+].map(category => ({ category, threshold: 'BLOCK_NONE' }));
+
+async function callOpenRouter(system, history) {
+  const key = process.env.OPENROUTER_API_KEY;
+  if (!key) throw new Error('NO_OR_KEY');
+  const messages = [{ role: 'system', content: system }, ...history.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }))];
+  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'HTTP-Referer': process.env.RENDER_EXTERNAL_URL || 'https://adeeb-ai.onrender.com', 'X-Title': BRAND },
+    body: JSON.stringify({ model: OPENROUTER_MODEL, messages, temperature: 0.9, max_tokens: 4096 }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'openrouter error'); e.status = r.status; throw e; }
+  const text = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+  if (!text) throw new Error('EMPTY');
+  return text;
+}
+
+async function callChat(system, history, attach, useSearch) {
+  if (process.env.OPENROUTER_API_KEY && !attach && !useSearch) {
+    return callOpenRouter(system, history);
+  }
+  return callGemini(system, history, attach, useSearch);
+}
 async function callGemini(system, history, attach, useSearch) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
@@ -143,7 +186,8 @@ async function callGemini(system, history, attach, useSearch) {
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
-    generationConfig: { temperature: 0.8, maxOutputTokens: 4096 },
+    safetySettings: SAFETY_RELAXED,
+    generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
   };
   if (useSearch) body.tools = [{ google_search: {} }];
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
@@ -157,46 +201,7 @@ async function callGemini(system, history, attach, useSearch) {
   if (!text) throw new Error('EMPTY');
   return text;
 }
-// ---------- OpenRouter (primary for text chat) ----------
-const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
-const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || '').trim(); // set OPENROUTER_MODEL to pick the model; empty = Gemini
-async function callOpenRouter(system, history) {
-  const messages = [{ role: 'system', content: system }].concat(
-    history.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))
-  );
-  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + OPENROUTER_KEY,
-      'HTTP-Referer': process.env.PUBLIC_URL || 'https://adeeb-ai.onrender.com',
-      'X-Title': BRAND,
-    },
-    body: JSON.stringify({ model: OPENROUTER_MODEL, messages, temperature: 0.8, max_tokens: 4096 }),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'openrouter error'); e.status = r.status; throw e; }
-  const txt = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-  if (!txt) throw new Error('EMPTY');
-  return String(txt).trim();
-}
-// Text chat goes to OpenRouter when a key is set; media, PDFs, voice and live search stay on Gemini,
-// and any OpenRouter failure falls back to Gemini so chat never stops.
-async function callChat(system, history, attach, useSearch, tag) {
-  const media = Boolean(attach && attach.data);
-  if (OPENROUTER_KEY && OPENROUTER_MODEL && !media && !useSearch) {
-    try {
-      const out = await callOpenRouter(system, history);
-      console.log('chat provider: openrouter', OPENROUTER_MODEL, tag || '');
-      return out;
-    } catch (e) {
-      console.error('chat provider: openrouter failed', e.status, e.message, '-> fallback gemini', tag || '');
-    }
-  }
-  const out = await callGemini(system, history, attach, useSearch);
-  console.log('chat provider: gemini', MODEL, tag || '');
-  return out;
-}
+
 function pcmToWav(pcm, rate, ch, bits) {
   const byteRate = rate * ch * bits / 8, blockAlign = ch * bits / 8;
   const h = Buffer.alloc(44);
@@ -206,14 +211,17 @@ function pcmToWav(pcm, rate, ch, bits) {
   h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
 }
+
 async function getMemory(uid) {
   const r = await pool.query('SELECT facts FROM user_memory WHERE user_id=$1', [uid]);
   return (r.rows[0] && r.rows[0].facts) || '';
 }
+
 function withMemory(sys, mem) {
   if (!mem) return sys;
   return sys + '\n\nحقائق ثابتة عن المستخدم من محادثات سابقة (استخدمها لما تكون مناسبة، من غير ما تكررها كل رد):\n' + mem;
 }
+
 async function updateMemory(uid) {
   const rows = (await pool.query(
     'SELECT m.role,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.user_id=$1 ORDER BY m.id DESC LIMIT 40', [uid])).rows.reverse();
@@ -226,7 +234,9 @@ async function updateMemory(uid) {
   const out = await callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }]);
   await pool.query('INSERT INTO user_memory(user_id,facts,updated_at) VALUES($1,$2,now()) ON CONFLICT (user_id) DO UPDATE SET facts=$2, updated_at=now()', [uid, String(out).slice(0, 4000)]);
 }
+
 app.get('/api/memory', auth, wrap(async (req, res) => res.json({ facts: await getMemory(req.user.id) })));
+
 async function geminiTtsWav(text) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
@@ -247,6 +257,7 @@ async function geminiTtsWav(text) {
   const rate = Number((/rate=(\d+)/.exec(mime) || [])[1] || 24000);
   return pcmToWav(Buffer.from(inline.data, 'base64'), rate, 1, 16);
 }
+
 app.post('/api/tts', auth, wrap(async (req, res) => {
   const text = String((req.body && req.body.text) || '').trim().slice(0, 1500);
   if (!text) return res.status(400).json({ error: 'مفيش نص' });
@@ -263,13 +274,16 @@ app.post('/api/tts', auth, wrap(async (req, res) => {
     return res.status(503).json({ error: e.status === 429 ? 'الحد اليومي للصوت خلص، جرب بعد شوية' : 'الصوت مش متاح دلوقتي' });
   }
 }));
+
 function drawPrompt(text) {
   const m = /^\s*(?:ارسم|ارسملي|ارسم ليا|ارسم لى|صمم|صمملي|اعمللي صورة|اعمل صورة|صورلي|صور لي|ارسملى)\s+([\s\S]+)$/.exec(text);
   return m ? m[1].trim() : null;
 }
+
 function isEditIntent(text) {
   return /^\s*(?:عدل|عدّل|غير|غيّر|بدل|بدّل|شيل|امسح|احذف|اضف|أضف|حط|لون|لوّن|خلي|خلّي|حول|حوّل|ارسم|صمم|اعمل|edit|change|remove|add|replace|make|turn)\b/i.test(text);
 }
+
 async function generateOrEditImage(prompt, att) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
@@ -292,6 +306,7 @@ async function generateOrEditImage(prompt, att) {
   await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
   return { id, url: '/api/images/' + id, mime, buf };
 }
+
 app.get('/api/images/:id', wrap(async (req, res) => {
   const r = await pool.query('SELECT mime,data FROM generated_images WHERE id=$1', [req.params.id]);
   if (!r.rows[0]) return res.sendStatus(404);
@@ -299,16 +314,20 @@ app.get('/api/images/:id', wrap(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.end(r.rows[0].data);
 }));
+
 function shouldUseSearch(agent, text) {
+  if (agent === 'bold') return false;
   if (agent === 'researcher') return true;
   return /(?:النهارده|اليوم|سعر|اسعار|أسعار|دولار|ذهب|أخبار|اخبار|مباراة|ماتش|الطقس|توقعات|حاليا|حاليًا|2026|2025)/i.test(text || '');
 }
+
 async function getStoredImageAtt(id) {
   if (!id) return null;
   const r = await pool.query('SELECT mime,data FROM generated_images WHERE id=$1', [id]);
   if (!r.rows[0]) return null;
   return { mime: r.rows[0].mime, data: Buffer.from(r.rows[0].data).toString('base64') };
 }
+
 app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   if (limit('ms' + req.user.id, 30, 60e3)) return res.status(429).json({ error: 'براحة شوية، جرب بعد دقيقة' });
   const content = String((req.body && req.body.content) || '').trim().slice(0, 8000);
@@ -345,7 +364,7 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   const mem = await getMemory(req.user.id).catch(() => '');
   let reply;
   try {
-    reply = await callChat(withMemory(AGENTS[c.rows[0].agent].sys, mem), hist, att, shouldUseSearch(c.rows[0].agent, content), 'web');
+    reply = await callChat(withMemory(AGENTS[c.rows[0].agent].sys, mem), hist, att, shouldUseSearch(c.rows[0].agent, content));
   } catch (e) {
     console.error('gemini', e.status, e.message);
     let msg = 'الخدمة مشغولة دلوقتي، جرب تاني بعد شوية.';
@@ -362,6 +381,7 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   await pool.query('UPDATE conversations SET updated_at=now(), title=$2 WHERE id=$1', [c.rows[0].id, title]);
   res.json({ reply, title });
 }));
+
 app.get('/api/admin/stats', auth, wrap(async (req, res) => {
   if (!req.user.is_admin) return res.status(403).json({ error: 'غير مسموح' });
   const q = async s => (await pool.query(s)).rows[0].c;
@@ -377,8 +397,10 @@ app.get('/api/admin/stats', auth, wrap(async (req, res) => {
     messagesToday: await q("SELECT count(*)::int c FROM messages WHERE created_at > now() - interval '1 day'"),
   });
 }));
+
+
 // ---------- Shared Messaging Bot Core (WhatsApp + Telegram) ----------
-const BOT_ORDER = ['assistant', 'researcher', 'writer', 'apphelper'];
+const BOT_ORDER = ['assistant', 'researcher', 'writer', 'apphelper', 'bold'];
 const BOT_CHANNELS = {
   wa: { users: 'wa_users', messages: 'wa_messages', idCol: 'phone', msgIdCol: 'wamid', label: 'واتساب', hint: 'الرد هيتبعت على واتساب: اكتب نص عادي قصير نسبيا، وممكن تستخدم *نجمة* للخط العريض.' },
   tg: { users: 'tg_users', messages: 'tg_messages', idCol: 'chat_id', msgIdCol: 'tg_msg_id', label: 'تيليجرام', hint: 'الرد هيتبعت على تيليجرام: اكتب نص عادي واضح ومختصر.' },
@@ -446,7 +468,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     hist[hist.length - 1].content = queryText;
   }
   let reply;
-  try { reply = await callChat(AGENTS[u.agent].sys + ' ' + cfg.hint, hist, mediaAtt || null, shouldUseSearch(u.agent, queryText), channel); }
+  try { reply = await callChat(AGENTS[u.agent].sys + ' ' + cfg.hint, hist, mediaAtt || null, shouldUseSearch(u.agent, queryText)); }
   catch (e) {
     console.error('gemini', e.status, e.message);
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
@@ -460,6 +482,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   await send(uid, reply);
 }
+
 // ---------- WhatsApp Cloud API ----------
 async function waSend(to, text) {
   const token = process.env.WA_TOKEN, pid = process.env.WA_PHONE_ID;
@@ -501,6 +524,7 @@ app.post('/webhook', (req, res) => {
     }
   } catch (e) { console.error(e); }
 });
+
 // ---------- Telegram Bot API ----------
 const TG_SECRET = process.env.TG_WEBHOOK_SECRET || crypto.createHmac('sha256', SECRET).update('tg-webhook').digest('hex').slice(0, 32);
 async function tgApi(method, payload) {
@@ -620,7 +644,9 @@ async function setupTelegramWebhook() {
     console.log('tg setWebhook', r.status, await r.text().catch(() => ''));
   } catch (e) { console.error('tg setWebhook err', e.message); }
 }
+
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
 const port = process.env.PORT || 3000;
 initDb().then(() => app.listen(port, () => { console.log('up on', port); setupTelegramWebhook(); })).catch(e => { console.error(e); process.exit(1); });
