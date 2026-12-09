@@ -7,9 +7,10 @@ const MAX_INLINE = 18 * 1024 * 1024; // Telegram bot download cap is 20 MB
 
 module.exports = function register(app, deps) {
   const { pool, callGemini, AGENTS, BRAND } = deps;
-  const TOKEN = process.env.TG_TOKEN || '';
+  const TOKEN = process.env.TELEGRAM_BOT_TOKEN || process.env.TG_TOKEN || '';
   const SECRET = process.env.TG_SECRET || '';
-  const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+  const BASE_URL = (process.env.TG_WEBHOOK_URL || process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+  const WEBHOOK_PATH = '/tg-webhook';
 
   async function ensureTables() {
     await pool.query(`
@@ -175,25 +176,45 @@ module.exports = function register(app, deps) {
     }
   }
 
-  app.post('/tg/:secret', (req, res) => {
-    if (!SECRET || req.params.secret !== SECRET) return res.sendStatus(403);
+  function handleUpdate(req, res) {
     res.sendStatus(200);
     const upd = req.body || {};
     const msg = upd.message || upd.edited_message || (upd.callback_query && upd.callback_query.message);
     if (!msg || !msg.chat) return;
     ready.then(() => onMessage(msg)).catch(e => console.error('tg handle', e.message));
+  }
+
+  // Path-secret route (works with a manually set webhook URL).
+  app.post('/tg/:secret', (req, res) => {
+    if (!SECRET || req.params.secret !== SECRET) return res.sendStatus(403);
+    handleUpdate(req, res);
   });
 
-  app.get('/tg/health', (req, res) => res.json({ ok: true, token: Boolean(TOKEN), webhook: Boolean(SECRET) }));
+  // Standard Telegram webhook route, guarded by the secret header Telegram sends.
+  app.post(WEBHOOK_PATH, (req, res) => {
+    const got = req.get('x-telegram-bot-api-secret-token') || '';
+    if (!SECRET || got !== SECRET) return res.sendStatus(403);
+    handleUpdate(req, res);
+  });
 
-  if (TOKEN && PUBLIC_URL && SECRET) {
-    ready.then(() => api('setWebhook', {
-      url: PUBLIC_URL + '/tg/' + SECRET,
+  app.get('/tg/health', (req, res) => res.json({
+    ok: true, token: Boolean(TOKEN), secret: Boolean(SECRET), webhook: Boolean(BASE_URL), path: WEBHOOK_PATH,
+  }));
+
+  function setupTelegramWebhook() {
+    const url = BASE_URL + WEBHOOK_PATH;
+    return api('setWebhook', {
+      url,
+      secret_token: SECRET,
       allowed_updates: ['message', 'edited_message'],
       drop_pending_updates: false,
-    })).then(j => { if (j && j.ok) console.log('tg webhook set', PUBLIC_URL + '/tg/***'); })
+    }).then(j => { if (j && j.ok) console.log('tg webhook set', url); })
       .catch(e => console.error('tg setWebhook', e.message));
+  }
+
+  if (TOKEN && BASE_URL && SECRET) {
+    ready.then(setupTelegramWebhook);
   } else {
-    console.log('tg disabled (missing TG_TOKEN / TG_SECRET / PUBLIC_URL)');
+    console.log('tg disabled (missing TELEGRAM_BOT_TOKEN|TG_TOKEN / TG_SECRET / TG_WEBHOOK_URL|PUBLIC_URL)');
   }
 };
