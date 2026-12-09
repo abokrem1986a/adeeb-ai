@@ -388,6 +388,25 @@ const BOT_CHANNELS = {
 function botMenu() {
   return 'أهلا بيك في *' + BRAND + '* 👋\nاختار المساعد برقمه:\n' + BOT_ORDER.map((k, i) => (i + 1) + '. ' + AGENTS[k].icon + ' ' + AGENTS[k].name + ' - ' + AGENTS[k].desc).join('\n') + '\n\nاكتب *جديد* عشان تبدأ محادثة من الصفر، و*قائمة* عشان ترجع للقايمة دي.';
 }
+async function transcribeAudio(att) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key || !att || !att.data) return '';
+  const body = {
+    contents: [{ role: 'user', parts: [
+      { inline_data: { mime_type: att.mime || 'audio/ogg', data: att.data } },
+      { text: 'اكتب نص الرسالة الصوتية دي بالحرف زي ما اتقالت، من غير أي تعليق أو إضافة.' },
+    ] }],
+    generationConfig: { temperature: 0, maxOutputTokens: 2048 },
+  };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'stt error'); e.status = r.status; throw e; }
+  const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
+  const out = parts ? parts.map(x => x.text || '').join('').trim() : '';
+  return out.replace(/^[\s"'«»]+|[\s"'«»]+$/g, '');
+}
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio }) {
   const cfg = BOT_CHANNELS[channel];
   const uid = String(userId);
@@ -405,6 +424,18 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   const u = (await pool.query(`SELECT * FROM ${cfg.users} WHERE ${cfg.idCol}=$1`, [uid])).rows[0];
   if (u.blocked) return;
   if (!isText && !mediaAtt) return send(uid, 'ابعت رسالة نصية، صورة، رسالة صوتية، أو ملف PDF.');
+  let heard = false;
+  if (mediaAtt && mediaAtt.mime && mediaAtt.mime.startsWith('audio/')) {
+    try {
+      const tr = await transcribeAudio(mediaAtt);
+      if (tr) {
+        heard = true;
+        rawText = tr;
+        mediaAtt = null;
+        await pool.query(`UPDATE ${cfg.messages} SET content=$3 WHERE ${cfg.idCol}=$1 AND ${cfg.msgIdCol}=$2`, [uid, msgId, tr]);
+      }
+    } catch (e) { console.error(channel, 'stt', e.status, e.message); }
+  }
   const text = (rawText || '').trim();
   const normalizedNum = text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
   const n = parseInt(normalizedNum, 10);
@@ -454,7 +485,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
   }
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
-  if (voiceMatch && sendAudio) {
+  if ((voiceMatch || heard) && sendAudio) {
     try {
       const wav = await geminiTtsWav(reply);
       return await sendAudio(uid, wav, reply.slice(0, 900));
