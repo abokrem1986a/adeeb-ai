@@ -695,6 +695,59 @@ async function transcribeAudio(att) {
   const out = parts ? parts.map(x => x.text || '').join('').trim() : '';
   return out.replace(/^[\s"'«»]+|[\s"'«»]+$/g, '');
 }
+// ---------- deep research (open sources only: Wikipedia + page reader; no Google search on the free key) ----------
+function hrStrip(h) {
+  return String(h || '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ').trim();
+}
+async function wikiHits(q, n) {
+  for (const lang of ['ar', 'en']) {
+    try {
+      const u = 'https://' + lang + '.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + encodeURIComponent(q) + '&format=json&srlimit=' + n;
+      const r = await fetch(u, { headers: { 'User-Agent': 'adeeb-ai/1.0' }, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) continue;
+      const j = await r.json().catch(() => ({}));
+      const hits = (j.query && j.query.search) || [];
+      if (hits.length) return hits.map(x => ({ url: 'https://' + lang + '.wikipedia.org/wiki/' + encodeURIComponent(String(x.title).replace(/ /g, '_')), title: x.title }));
+    } catch (e) { console.error('wiki', lang, e.message); }
+  }
+  return [];
+}
+async function readUrlText(url, max) {
+  const r = await fetch('https://r.jina.ai/' + url, { headers: { 'User-Agent': 'adeeb-ai/1.0', 'X-Return-Format': 'text' }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('reader ' + r.status);
+  const t = await r.text();
+  return String(t).replace(/\s+/g, ' ').slice(0, max || 2500);
+}
+async function deepResearch(topic) {
+  let questions = [];
+  try {
+    const plan = await callGemini('انت باحث. حوّل الموضوع لـ 3 أسئلة بحث قصيرة ومختلفة، كل سؤال في سطر، من غير ترقيم ولا شرح.',
+      [{ role: 'user', content: String(topic).slice(0, 300) }], null, false);
+    questions = String(plan).split('\n').map(s => s.replace(/^[\d\-\.\)\s]+/, '').trim()).filter(s => s.length > 6).slice(0, 3);
+  } catch (e) { console.error('research plan', e.message); }
+  if (!questions.length) questions = [String(topic).slice(0, 120)];
+  const seen = new Set(); const sources = [];
+  for (const h of await wikiHits(String(topic).slice(0, 120), 3)) { if (!seen.has(h.url)) { seen.add(h.url); sources.push(h); } }
+  for (const q of questions) {
+    if (sources.length >= 5) break;
+    const hits = await wikiHits(q, 2);
+    for (const h of hits) { if (seen.has(h.url)) continue; seen.add(h.url); sources.push(h); if (sources.length >= 5) break; }
+    if (sources.length >= 5) break;
+  }
+  if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
+  const docs = [];
+  for (const s of sources.slice(0, 4)) {
+    try { docs.push({ url: s.url, title: s.title, text: await readUrlText(s.url, 2500) }); }
+    catch (e) { console.error('research read', s.url, e.message); }
+  }
+  if (!docs.length) throw new Error('لقيت مصادر بس مقدرتش أقراها دلوقتي');
+  const ctx = docs.map((d, i) => '[' + (i + 1) + '] ' + d.title + ' (' + d.url + ')\n' + d.text).join('\n\n').slice(0, 14000);
+  const sys = 'انت باحث دقيق. اكتب بحث موجز ومفيد بالعامية المصرية عن الموضوع، مقسّم لعناوين قصيرة، وكل معلومة جنبها رقم المصدر بين قوسين زي [1]. ما تخترعش أي معلومة مش موجودة في المصادر. لو المصادر مش عن الموضوع نفسه، قول بصراحة إن المصادر المتاحة مش كفاية بدل ما تحود لموضوع تاني. وفي الآخر سطر "المصادر" بالأرقام واللينكات.';
+  const answer = await callGemini(sys, [{ role: 'user', content: 'الموضوع: ' + topic + '\n\nالمصادر:\n' + ctx }], null, false);
+  return '🧠 بحث معمّق: ' + String(topic).slice(0, 80) + '\n\n' + String(answer).trim() + '\n\n(مصادر مفتوحة: ويكيبيديا وصفحات اتقرت. بحث جوجل مش متاح على المفتاح المجاني.)';
+}
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cfg = BOT_CHANNELS[channel];
   const uid = String(userId);
@@ -725,6 +778,34 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     } catch (e) { console.error(channel, 'stt', e.status, e.message); }
   }
   const text = (rawText || '').trim();
+  if (u.pending === 'audio' && heard && text) {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    const rep = '🎧 نص اللي قلته:\n' + text;
+    await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', rep]);
+    return send(uid, rep);
+  }
+  if (u.pending === 'video' && text && !mediaAtt) {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL, flow_prompt=$2 WHERE ${cfg.idCol}=$1`, [uid, text.slice(0, 900)]);
+    await send(uid, 'تمام. الفيديو بيتعمل على Flow — اختار المقاس والمدة:');
+    if (flowHooks && flowHooks.start) return flowHooks.start(uid);
+    return send(uid, 'Flow مش متاح دلوقتي.');
+  }
+  if (u.pending === 'research' && text && !mediaAtt) {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    await send(uid, '🔎 ببحث… بجمع من مصادر مفتوحة وألخصهم.');
+    let rep;
+    try { rep = await deepResearch(text); }
+    catch (e) { console.error('research', e.status || '', e.message); rep = 'معلش، البحث العميق وقع: ' + String(e.message).slice(0, 120); }
+    await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', rep]);
+    await send(uid, rep);
+    if (!u.voice_off && (sendVoice || sendAudio)) {
+      const t0 = Date.now();
+      const deliver = (buf, mime) => (sendVoice ? sendVoice(uid, buf, mime, rep.slice(0, 900)) : sendAudio(uid, buf, rep.slice(0, 900)));
+      voiceChain(rep).then(r => { console.log(channel, 'tts ok', r.engine, uid, r.buf.length, (Date.now() - t0) + 'ms'); return deliver(r.buf, r.mime); })
+        .catch(e => console.error(channel, 'tts none', e.status || '', e.message));
+    }
+    return;
+  }
   if (u.pending === 'image' && text && !mediaAtt) {
     await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
     if (channel === 'tg' && flowHooks && flowHooks.enqueueImage) {
@@ -908,10 +989,12 @@ async function tgApi(method, payload) {
 const MENU_BTN = { inline_keyboard: [[{ text: '☰ القائمة', callback_data: 'act:menu' }]] };
 const MENU_KB = {
   inline_keyboard: [
-    [{ text: '🎨 ارسم صورة', callback_data: 'act:image' }, { text: '🖼 حلّل صورة', callback_data: 'act:analyze' }],
-    [{ text: '✏️ عدّل صورة', callback_data: 'act:edit' }, { text: '🔎 ابحث', callback_data: 'act:search' }],
-    [{ text: '🌐 ترجم', callback_data: 'act:translate' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
-    [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🎬 Flow', callback_data: 'act:flow' }],
+    [{ text: '💬 دردشة', callback_data: 'act:chat' }, { text: '🔎 ابحث', callback_data: 'act:search' }],
+    [{ text: '🧠 بحث معمّق', callback_data: 'act:research' }, { text: '🌐 ترجم', callback_data: 'act:translate' }],
+    [{ text: '🎨 ارسم صورة', callback_data: 'act:image' }, { text: '✏️ عدّل صورة', callback_data: 'act:edit' }],
+    [{ text: '🖼 حلّل صورة', callback_data: 'act:analyze' }, { text: '📄 حلّل ملف', callback_data: 'act:files' }],
+    [{ text: '🎬 فيديو (Flow)', callback_data: 'act:video' }, { text: '🎧 تفريغ صوتي', callback_data: 'act:audio' }],
+    [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
     [{ text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }, { text: '📌 اللي فاكره', callback_data: 'act:memory' }],
     [{ text: '🔊 رد صوتي', callback_data: 'act:voice' }, { text: '🆕 محادثة جديدة', callback_data: 'act:new' }],
     [{ text: '❓ مساعدة', callback_data: 'act:help' }],
@@ -1008,15 +1091,7 @@ function tgSetPending(cid, v) {
   return pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cid, v]);
 }
 async function tgSendMore(cid) {
-  const kb = [
-    [{ text: '✏️ عدّل صورة', callback_data: 'act:edit' }, { text: '🔎 ابحث', callback_data: 'act:search' }],
-    [{ text: '🌐 ترجم', callback_data: 'act:translate' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
-    [{ text: '🎬 Flow', callback_data: 'act:flow' }, { text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }],
-    [{ text: '📌 اللي فاكره', callback_data: 'act:memory' }, { text: '🔊 رد صوتي', callback_data: 'act:voice' }],
-    [{ text: '🆕 محادثة جديدة', callback_data: 'act:new' }, { text: '❓ مساعدة', callback_data: 'act:help' }],
-    [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🖼 حلّل صورة', callback_data: 'act:analyze' }],
-  ];
-  return tgApi('sendMessage', { chat_id: cid, text: 'باقي الأوامر — اضغط اللي تحبه:', reply_markup: { inline_keyboard: kb } });
+  return tgSendMenuInline(cid);
 }
 async function tgAction(cid, action) {
   console.log('tg act', cid, action);
@@ -1027,11 +1102,16 @@ async function tgAction(cid, action) {
     return true;
   }
 }
-const PENDING_ACTIONS = new Set(['image', 'edit', 'analyze', 'search', 'translate']);
+const PENDING_ACTIONS = new Set(['image', 'edit', 'analyze', 'search', 'translate', 'research', 'video', 'audio', 'files']);
 async function tgActionInner(cid, action) {
   if (!PENDING_ACTIONS.has(action)) {
     try { await pool.query('UPDATE tg_users SET pending=NULL WHERE chat_id=$1', [cid]); } catch (e) { console.error('pending clear', e.message); }
   }
+  if (action === 'chat') return tgSend(cid, 'اكتب أي حاجة وأنا أرد. للصوت: اضغط «🔊 رد صوتي» أو اكتب «بصوت ...».');
+  if (action === 'research') { await tgSetPending(cid, 'research'); return tgSend(cid, '🧠 اكتب موضوع البحث، وأنا أدور في مصادر مفتوحة وأجيبلك ملخص بالمصادر. (ممكن ياخد من 20 لـ 60 ثانية)'); }
+  if (action === 'video') { await tgSetPending(cid, 'video'); return tgSend(cid, '🎬 اكتب وصف الفيديو اللي عايزه، وبعدها تختار المقاس والمدة.'); }
+  if (action === 'audio') { await tgSetPending(cid, 'audio'); return tgSend(cid, '🎧 ابعت رسالة صوتية أو ملف صوت، وأنا أطلّعلك نصه.'); }
+  if (action === 'files') { await tgSetPending(cid, 'analyze'); return tgSend(cid, '📄 ابعت ملف PDF أو صورة، وأنا أقراه وأحلله.'); }
   if (action === 'models') {
     const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
     return tgSendModelMenu(cid, row && row.model);
