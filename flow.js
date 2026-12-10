@@ -24,13 +24,17 @@ module.exports = function registerFlow(app, deps) {
       aspect TEXT NOT NULL DEFAULT '16:9',
       seconds INT NOT NULL DEFAULT 8,
       status TEXT NOT NULL DEFAULT 'pending',
+      kind TEXT NOT NULL DEFAULT 'video',
       video_url TEXT,
+      image_url TEXT,
       error TEXT,
       created_at TIMESTAMPTZ DEFAULT now(),
       claimed_at TIMESTAMPTZ,
       finished_at TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS idx_flow_jobs_status ON flow_jobs(status, id);
+    ALTER TABLE flow_jobs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'video';
+    ALTER TABLE flow_jobs ADD COLUMN IF NOT EXISTS image_url TEXT;
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS flow_prompt TEXT;
   `).catch(e => console.error('flow tables', e.message));
 
@@ -59,6 +63,18 @@ module.exports = function registerFlow(app, deps) {
     const r = await fetch('https://api.telegram.org/bot' + TOKEN + '/sendVideo', { method: 'POST', body: fd });
     const j = await r.json().catch(() => ({}));
     if (!j.ok) console.error('flow sendVideo', r.status, JSON.stringify(j).slice(0, 300));
+    return j;
+  }
+
+  async function sendPhotoFile(chatId, buf, caption) {
+    if (!TOKEN) return { ok: false, error: 'no token' };
+    const fd = new FormData();
+    fd.append('chat_id', String(chatId));
+    if (caption) fd.append('caption', caption);
+    fd.append('photo', new Blob([buf], { type: 'image/jpeg' }), 'image.jpg');
+    const r = await fetch('https://api.telegram.org/bot' + TOKEN + '/sendPhoto', { method: 'POST', body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) console.error('flow sendPhoto', r.status, JSON.stringify(j).slice(0, 300));
     return j;
   }
 
@@ -91,6 +107,19 @@ module.exports = function registerFlow(app, deps) {
       return false;
     },
 
+    // Bot side image request: queue it for the Flow worker instead of the free FLUX backend.
+    async enqueueImage(chatId, prompt, aspect) {
+      const p = String(prompt || '').trim().slice(0, 900);
+      if (!p) return false;
+      await ready;
+      const asp = aspect === '9:16' ? '9:16' : aspect === '16:9' ? '16:9' : '1:1';
+      const ins = await pool.query("INSERT INTO flow_jobs(chat_id,prompt,aspect,seconds,kind) VALUES($1,$2,$3,0,'image') RETURNING id", [chatId, p, asp]);
+      const id = ins.rows[0].id;
+      console.log('flow image job', id, chatId, asp);
+      await tgSend(chatId, 'بدأت ✅ الصورة بتتعمل على موديل Flow (Nano Banana).\nهتوصلك هنا أول ما تخلص — حوالي دقيقة.');
+      return true;
+    },
+
     async callback(chatId, data) {
       if (!data.startsWith('flw:')) return false;
       await ready;
@@ -119,7 +148,8 @@ module.exports = function registerFlow(app, deps) {
   app.get('/api/flow/pending', async (req, res) => {
     if (!authed(req)) return res.status(403).json({ error: 'no' });
     await ready;
-    const r = await pool.query("SELECT id,chat_id,prompt,aspect,seconds,created_at FROM flow_jobs WHERE status='pending' ORDER BY id LIMIT 5");
+    const kind = req.query.kind === 'image' ? 'image' : 'video';
+    const r = await pool.query("SELECT id,chat_id,kind,prompt,aspect,seconds,created_at FROM flow_jobs WHERE status='pending' AND kind=$1 ORDER BY id LIMIT 5", [kind]);
     res.json({ jobs: r.rows });
   });
 
@@ -128,7 +158,7 @@ module.exports = function registerFlow(app, deps) {
     await ready;
     const id = Number((req.body || {}).id);
     if (!id) return res.status(400).json({ error: 'id' });
-    const r = await pool.query("UPDATE flow_jobs SET status='processing', claimed_at=now() WHERE id=$1 AND status='pending' RETURNING id,chat_id,prompt,aspect,seconds", [id]);
+    const r = await pool.query("UPDATE flow_jobs SET status='processing', claimed_at=now() WHERE id=$1 AND status='pending' RETURNING id,chat_id,kind,prompt,aspect,seconds", [id]);
     if (!r.rows.length) return res.status(409).json({ error: 'not pending' });
     res.json({ job: r.rows[0] });
   });
@@ -136,25 +166,29 @@ module.exports = function registerFlow(app, deps) {
   app.post('/api/flow/result', async (req, res) => {
     if (!authed(req)) return res.status(403).json({ error: 'no' });
     await ready;
-    const { id, video_url: url, caption } = req.body || {};
+    const { id, video_url: vurl, image_url: iurl, caption } = req.body || {};
     const jid = Number(id);
-    if (!jid || !url) return res.status(400).json({ error: 'id and video_url' });
-    const job = (await pool.query('SELECT id,chat_id,prompt FROM flow_jobs WHERE id=$1', [jid])).rows[0];
+    const job = jid ? (await pool.query('SELECT id,chat_id,prompt,kind FROM flow_jobs WHERE id=$1', [jid])).rows[0] : null;
     if (!job) return res.status(404).json({ error: 'no job' });
+    const isImage = job.kind === 'image';
+    const url = isImage ? (iurl || vurl) : vurl;
+    if (!url) return res.status(400).json({ error: isImage ? 'id and image_url' : 'id and video_url' });
     try {
       const r = await fetch(url, { redirect: 'follow' });
       if (!r.ok) throw new Error('download ' + r.status);
       const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length < 20000) throw new Error('too small: ' + buf.length);
-      if (buf.length > 45 * 1024 * 1024) throw new Error('too big: ' + buf.length);
-      const sent = await sendVideoFile(job.chat_id, buf, (caption || 'فيديو Flow').slice(0, 900));
+      if (buf.length < (isImage ? 2000 : 20000)) throw new Error('too small: ' + buf.length);
+      if (buf.length > (isImage ? 10 * 1024 * 1024 : 45 * 1024 * 1024)) throw new Error('too big: ' + buf.length);
+      const sent = isImage
+        ? await sendPhotoFile(job.chat_id, buf, (caption || 'الصورة من Flow 🎨').slice(0, 900))
+        : await sendVideoFile(job.chat_id, buf, (caption || 'فيديو Flow').slice(0, 900));
       if (!sent || !sent.ok) throw new Error('telegram: ' + JSON.stringify(sent).slice(0, 200));
-      await pool.query("UPDATE flow_jobs SET status='done', video_url=$2, finished_at=now(), error=NULL WHERE id=$1", [jid, url]);
-      console.log('flow delivered', jid, buf.length);
+      await pool.query("UPDATE flow_jobs SET status='done', video_url=$2, image_url=$3, finished_at=now(), error=NULL WHERE id=$1", [jid, isImage ? null : url, isImage ? url : null]);
+      console.log('flow delivered', jid, job.kind, buf.length);
       return res.json({ ok: true, bytes: buf.length });
     } catch (e) {
       await pool.query("UPDATE flow_jobs SET status='failed', error=$2, finished_at=now() WHERE id=$1", [jid, String(e.message).slice(0, 300)]);
-      await tgSend(job.chat_id, 'الفيديو اتعمل بس مش عارف أوصّله هنا: ' + String(e.message).slice(0, 200));
+      await tgSend(job.chat_id, (isImage ? 'الصورة اتعملت بس مش عارف أوصلها هنا: ' : 'الفيديو اتعمل بس مش عارف أوصّله هنا: ') + String(e.message).slice(0, 200));
       return res.status(500).json({ error: e.message });
     }
   });
@@ -165,8 +199,21 @@ module.exports = function registerFlow(app, deps) {
     const { id, error } = req.body || {};
     const jid = Number(id);
     if (!jid) return res.status(400).json({ error: 'id' });
-    const job = (await pool.query("UPDATE flow_jobs SET status='failed', error=$2, finished_at=now() WHERE id=$1 RETURNING chat_id", [jid, String(error || 'فشل').slice(0, 300)])).rows[0];
-    if (job) await tgSend(job.chat_id, 'معلش، الفيديو ده مطلعش: ' + String(error || 'خطأ غير معروف').slice(0, 200) + '\nجرب تاني بعد شوية أو غيّر الوصف.');
+    const job = (await pool.query("UPDATE flow_jobs SET status='failed', error=$2, finished_at=now() WHERE id=$1 RETURNING chat_id,prompt,kind", [jid, String(error || 'فشل').slice(0, 300)])).rows[0];
+    if (!job) return res.json({ ok: true });
+    if (job.kind === 'image' && deps.makeImage) {
+      try {
+        const img = await deps.makeImage(job.prompt, null);
+        if (deps.tgSendPhoto) await deps.tgSendPhoto(job.chat_id, img.buf, img.mime, 'Flow مش عارف يعملها دلوقتي، دي من المحرك المجاني 🎨');
+        console.log('flow image fallback ok', jid, img.buf.length);
+        return res.json({ ok: true, fallback: 'flux' });
+      } catch (e) {
+        console.error('flow image fallback failed', jid, e.status || '', e.message);
+        await tgSend(job.chat_id, 'معلش، الصورة مطلعتش دلوقتي: ' + String(error || 'خطأ').slice(0, 160));
+        return res.json({ ok: true, fallback: 'failed' });
+      }
+    }
+    await tgSend(job.chat_id, 'معلش، الفيديو ده مطلعش: ' + String(error || 'خطأ غير معروف').slice(0, 200) + '\nجرب تاني بعد شوية أو غيّر الوصف.');
     res.json({ ok: true });
   });
 
