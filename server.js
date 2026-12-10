@@ -1084,6 +1084,143 @@ function parseMultiCommand(text) {
   const m = String(text || '').trim().match(/^\/(?:multi|بحث_متعدد)\s+([\s\S]+)$/i);
   return m ? m[1].trim().slice(0, 200) : '';
 }
+const JOB_STEPS = ['tavily', 'wiki', 'nvd', 'github', 'hackerone', 'bugcrowd', 'compose', 'deliver'];
+async function jobTable() {
+  await pool.query("CREATE TABLE IF NOT EXISTS research_jobs(id text PRIMARY KEY, chat_id text, query text, steps jsonb NOT NULL DEFAULT '[]'::jsonb, log jsonb NOT NULL DEFAULT '[]'::jsonb, status text NOT NULL DEFAULT 'running', attempts jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())");
+}
+async function jobGet(id) { const r = await pool.query('SELECT * FROM research_jobs WHERE id=$1', [String(id || '')]); return r.rows[0]; }
+async function jobSave(j) {
+  await pool.query('UPDATE research_jobs SET steps=$2,log=$3,status=$4,attempts=$5,updated_at=now() WHERE id=$1',
+    [j.id, JSON.stringify(j.steps), JSON.stringify(j.log), j.status, JSON.stringify(j.attempts)]);
+}
+async function jobStep(j, name) {
+  const q = j.query;
+  if (name === 'tavily') return await mTavily(q);
+  if (name === 'wiki') return await mWiki(q);
+  if (name === 'nvd') return await mNvd(q);
+  if (name === 'github') return await mGitHub(q);
+  if (name === 'hackerone') return await mReaderPage('HackerOne', q, 'https://hackerone.com/hacktivity?queryString=' + encodeURIComponent(q), /hackerone\.com\/reports\//);
+  if (name === 'bugcrowd') return await mReaderPage('Bugcrowd', q, 'https://bugcrowd.com/engagements?search=' + encodeURIComponent(q), /bugcrowd\.com\//);
+  if (name === 'compose') { return { note: jobCompose(j), hits: [] }; }
+  if (name === 'deliver') {
+    const c = (j.steps || []).find(s => s.name === 'compose');
+    if (!c || !c.note) throw new Error('مفيش محتوى جاهز للتسليم');
+    await tgSend(j.chat_id, c.note);
+    return { note: 'sent', hits: [] };
+  }
+  throw new Error('خطوة مش معروفة: ' + name);
+}
+function jobCompose(j) {
+  const day = SRC_DAY();
+  const items = [];
+  const seen = new Set();
+  for (const s of j.steps) for (const h of (s.hits || [])) { if (!h.url || seen.has(h.url)) continue; seen.add(h.url); items.push(Object.assign({ engine: s.name }, h)); }
+  const lines = items.slice(0, 18).map((x, i) => (i + 1) + ') ' + x.title + '\n' + x.url + '\n[' + x.engine + ' — تاريخ الوصول: ' + day + ']');
+  const trace = j.steps.filter(s => JOB_STEPS.indexOf(s.name) < 6).map(s => '• ' + s.name + ' — ' + (s.status === 'ok' ? ((s.hits || []).length + ' نتيجة — ' + s.ms + 'ms') : ('فشل: ' + (s.err || '')))).join('\n');
+  return '🧩 نتيجة المهمة ' + j.id + ': ' + j.query + '\n\n' +
+    'المصادر اللي رجعت: ' + items.length + '\n\n' +
+    (lines.length ? lines.join('\n') + '\n\n' : 'مفيش نتايج.\n\n') +
+    '━━━━━━━━━━\nسجل الخطوات\n' + trace + '\n' +
+    'الحالة النهائية: ' + j.status;
+}
+async function jobRun(id, opts) {
+  const o = opts || {};
+  await jobTable();
+  const j = await jobGet(id);
+  if (!j) throw new Error('مفيش مهمة بالرقم ده');
+  const steps = Array.isArray(j.steps) ? j.steps : [];
+  const att = j.attempts || {};
+  if (o.resume) att._resume = 1;
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (st.status === 'ok') continue;
+    if (att._pauseAt != null && !att._resume && i >= att._pauseAt) {
+      j.status = 'paused'; j.attempts = att; await jobSave(j);
+      console.log('job paused', j.id, 'at step', i);
+      return j;
+    }
+    const t0 = Date.now();
+    try {
+      if (st.failOnce && !att['_failed_' + st.name]) {
+        att['_failed_' + st.name] = 1; j.attempts = att; await jobSave(j);
+        throw new Error('فشل متعمد للاختبار');
+      }
+      const out = await jobStep(j, st.name);
+      st.status = 'ok'; st.ms = Date.now() - t0; st.at = new Date().toISOString();
+      st.hits = out.hits || []; st.note = out.note || ''; st.err = '';
+      (j.log = j.log || []).push({ step: st.name, attempt: (att[st.name] || 1), ok: true, ms: st.ms, n: (st.hits || []).length, at: st.at });
+    } catch (e) {
+      st.err = String((e && e.message) || e).slice(0, 120); st.ms = Date.now() - t0; st.at = new Date().toISOString();
+      att[st.name] = (att[st.name] || 0) + 1; j.attempts = att;
+      (j.log = j.log || []).push({ step: st.name, attempt: att[st.name], err: st.err, at: st.at });
+      await jobSave(j);
+      if (att[st.name] < 2) {
+        try {
+          const out2 = await jobStep(j, st.name);
+          st.status = 'ok'; st.ms = Date.now() - t0; st.at = new Date().toISOString();
+          st.hits = out2.hits || []; st.note = out2.note || ''; st.err = '';
+          att[st.name] = att[st.name] + 1; j.attempts = att;
+          (j.log = j.log || []).push({ step: st.name, attempt: att[st.name], ok: true, n: (st.hits || []).length, at: st.at });
+          await jobSave(j);
+          continue;
+        } catch (e2) {
+          st.status = 'error'; st.err = String((e2 && e2.message) || e2).slice(0, 120);
+          (j.log = j.log || []).push({ step: st.name, attempt: att[st.name] + 1, err: st.err, at: new Date().toISOString() });
+          await jobSave(j);
+          continue;
+        }
+      }
+      st.status = 'error';
+      await jobSave(j);
+      continue;
+    }
+    await jobSave(j);
+  }
+  j.status = steps.some(s => s.status === 'error') ? 'partial' : 'done';
+  j.attempts = att;
+  await jobSave(j);
+  console.log('job done', j.id, j.status);
+  return j;
+}
+async function resumePendingJobs() {
+  try {
+    await jobTable();
+    const r = await pool.query("SELECT id,status FROM research_jobs WHERE status IN ('running','paused') AND updated_at > now() - interval '2 days' ORDER BY created_at LIMIT 20");
+    console.log('job resume scan', r.rows.length);
+    for (const row of r.rows) {
+      console.log('job resume start', row.id, row.status);
+      jobRun(row.id, { resume: true }).then(j => console.log('job resume done', j.id, j.status)).catch(e => console.error('job resume fail', row.id, e.message));
+    }
+  } catch (e) { console.error('job resume scan fail', e.message); }
+}
+function parseJobCommand(text) {
+  const m = String(text || '').trim().match(/^\/(?:job|مهمة)\s+([\s\S]+)$/i);
+  return m ? m[1].trim().slice(0, 200) : '';
+}
+async function jobCreate(chatId, query) {
+  await jobTable();
+  const raw = String(query || '').trim().slice(0, 200);
+  const pm = raw.match(/#pause:(\d+)/); const fm = raw.match(/#fail:([a-z]+)/);
+  const pauseAt = pm ? parseInt(pm[1], 10) : null;
+  const failOnce = fm ? fm[1] : null;
+  const q = raw.replace(/#\w+:\w+/g, '').trim();
+  const id = crypto.randomBytes(4).toString('hex');
+  const steps = JOB_STEPS.map(n => ({ name: n, status: 'pending', hits: [], note: '', err: '', failOnce: failOnce === n }));
+  const attempts = {}; if (pauseAt != null) attempts._pauseAt = pauseAt;
+  await pool.query('INSERT INTO research_jobs(id,chat_id,query,steps,log,status,attempts) VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [id, chatId, q, JSON.stringify(steps), JSON.stringify([]), 'running', JSON.stringify(attempts)]);
+  await tgSend(chatId, '🧩 مهمة متعددة الخطوات بدأت: ' + id + '\nالاستعلام: ' + q + '\nالخطوات: ' + steps.length + '\nمتابعة السجل: /jobstatus ' + id);
+  console.log('job created', id, chatId, q.slice(0, 40), 'pauseAt', pauseAt, 'failOnce', failOnce);
+  return id;
+}
+async function jobStatusText(id) {
+  const j = await jobGet(id);
+  if (!j) return 'مفيش مهمة بالرقم ' + id;
+  const steps = j.steps || [];
+  const lines = steps.map((s, i) => (i + 1) + ') ' + s.name + ' — ' + (s.status === 'ok' ? ('تمام، ' + (s.hits || []).length + ' نتيجة، ' + s.ms + 'ms') : s.status === 'error' ? ('فشل: ' + s.err) : 'لسه')).join('\n');
+  const lg = (j.log || []).map(x => (x.at || '').slice(11, 19) + ' — ' + x.step + ' — محاولة ' + x.attempt + (x.ok ? ' — نجحت (' + (x.n || 0) + ')' : ' — فشلت: ' + x.err)).join('\n');
+  return '🧩 مهمة ' + j.id + '\nالحالة: ' + j.status + '\nالاستعلام: ' + j.query + '\n\n' + lines + '\n\nسجل المحاولات:\n' + (lg || '—');
+}
 function parseResearchCommand(text) {
   const m = String(text || '').trim().match(/^\/(?:research|بحث)\s+([\s\S]+)$/i);
   return m ? m[1].trim().slice(0, 4000) : '';
@@ -1134,6 +1271,10 @@ app.post('/admin/run', (req, res) => {
   const chatId = String((req.body && req.body.chatId) || '').trim();
   const text = String((req.body && req.body.text) || '').slice(0, 4000);
   if (!/^-?[0-9]{5,20}$/.test(chatId) || text.length < 10) return res.status(400).json({ error: 'bad input' });
+  const jobAsk = parseJobCommand(text);
+  if (jobAsk) { jobCreate(chatId, jobAsk).then(id => jobRun(id)).catch(e => console.error('admin job fail', e.message)); return res.json({ ok: true, chatId: chatId, mode: 'job' }); }
+  const jobStatusReq = text.trim().match(/^\/jobstatus\s+([A-Za-z0-9]{4,})$/i);
+  if (jobStatusReq) { jobStatusText(jobStatusReq[1]).then(t => tgSend(chatId, t)).catch(e => console.error('admin jobstatus', e.message)); return res.json({ ok: true, chatId: chatId, mode: 'jobstatus' }); }
   const multi = parseMultiCommand(text);
   if (multi) { multiSearchReport(chatId, multi).catch(e => console.error('admin multi fail', e.message)); return res.json({ ok: true, chatId: chatId, mode: 'multi' }); }
   tgResearch(chatId, text).catch(e => console.error('admin run fail', e.message));
@@ -3023,6 +3164,10 @@ app.post('/tg-webhook', (req, res) => {
     if(researchAsk) return tgResearch(String(m.chat.id),researchAsk).catch(e=>console.error('tg research route',e.message));
     const multiAsk=parseMultiCommand(m.text);
     if(multiAsk) return multiSearchReport(String(m.chat.id),multiAsk).catch(e=>{console.error('tg multi route',e.message); return tgSend(String(m.chat.id),'مشكلة في البحث المتعدد: '+String(e.message).slice(0,150));});
+    const jobAsk=parseJobCommand(m.text);
+    if(jobAsk) return jobCreate(String(m.chat.id),jobAsk).then(id=>jobRun(id)).catch(e=>{console.error('tg job route',e.message); return tgSend(String(m.chat.id),'مشكلة في المهمة: '+String(e.message).slice(0,150));});
+    const jobSt=String(m.text||'').trim().match(/^\/jobstatus\s+([A-Za-z0-9]{4,})$/i);
+    if(jobSt) return jobStatusText(jobSt[1]).then(t=>tgSend(String(m.chat.id),t)).catch(e=>console.error('tg jobstatus',e.message));
     let mediaAtt = null;
     if (bestPhoto) mediaAtt = await tgDownloadFile(bestPhoto.file_id);
     else if (voiceFile) mediaAtt = await tgDownloadFile(voiceFile.file_id, voiceFile.mime_type || 'audio/ogg');
@@ -3153,4 +3298,4 @@ app.get('/healthz', (req, res) => res.send('ok ' + (process.env.RENDER_GIT_COMMI
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 const port = process.env.PORT || 3000;
 app.listen(port, () => { console.log('up on', port, 'build', process.env.RENDER_GIT_COMMIT || 'dev'); });
-dbReady.then(() => setupTelegramWebhook()).catch(e => console.error('db init failed', e.message));
+dbReady.then(() => setupTelegramWebhook()).then(() => resumePendingJobs()).catch(e => console.error('db init failed', e.message));
