@@ -927,7 +927,7 @@ async function researchCollect(topic, queries, note) {
     corpus += '\n[' + s.n + '] ' + s.title + ' — ' + s.url + '\n' + String(text).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
     if (corpus.length > 26000) break;
   }
-  return { sources, corpus, trace };
+  return { sources, corpus, trace, officialCount };
 }
 async function deepResearchV2(topic, opts) {
   const o = opts || {};
@@ -937,7 +937,7 @@ async function deepResearchV2(topic, opts) {
   const plan = await researchPlan(topic);
   const queries = plan.queries, sections = plan.sections;
   console.log('research queries', queries.length, 'sections', sections.length);
-  const { sources, corpus, trace } = await researchCollect(topic, queries, note);
+  const { sources, corpus, trace, officialCount } = await researchCollect(topic, queries, note);
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   if (!corpus) throw new Error('لقيت مصادر بس مقدرتش اقرا محتواها');
   const accessed = researchDay();
