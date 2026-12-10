@@ -10,6 +10,7 @@ const BRAND = process.env.BRAND_NAME || 'أديب AI';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-2.1';
 const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
+const TTS_PROMPT = process.env.GEMINI_TTS_PROMPT || "You are a warm Egyptian woman in her late twenties, on the phone with a close friend, smiling while you talk. Speak natural Cairene Egyptian colloquial Arabic at a slightly slower, unhurried pace. Keep the rhythm of real speech: short natural pauses where a person would breathe, soft sentence endings, and no classical or MSA pronunciation of dialect words. Do not sound like an announcer, a narrator, or a text-to-speech engine. Say this:\n";
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -280,7 +281,7 @@ async function geminiTtsWav(text) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
   const body = {
-    contents: [{ parts: [{ text: 'اقرأ النص التالي بصوت طبيعي وواضح بالعامية المصرية:\n' + String(text).slice(0, 1500) }] }],
+    contents: [{ parts: [{ text: TTS_PROMPT + String(text).slice(0, 1500) }] }],
     generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } } },
   };
   const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
