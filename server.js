@@ -999,6 +999,13 @@ app.post('/admin/research', (req, res) => {
     .catch(e => { const j = researchJobs.get(id); if (j) { j.status = 'error'; j.error = String(e.message || e).slice(0, 200); } console.error('research admin fail', id, e.status || '', e.message); });
   return res.json({ ok: true, id });
 });
+app.get('/admin/chats', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  pool.query('SELECT chat_id, name, created_at FROM tg_users ORDER BY created_at DESC LIMIT 10').then(r => {
+    return res.json({ rows: r.rows.map(x => ({ chat_id: String(x.chat_id), name: String(x.name || '').slice(0, 40), created_at: x.created_at })) });
+  }).catch(e => { console.error('admin chats', e.message); return res.status(500).json({ error: 'db' }); });
+});
 app.post('/admin/run', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
