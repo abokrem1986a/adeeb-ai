@@ -301,10 +301,35 @@ function voiceTextFor(text, maxChars) {
   const m = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('\u061F'), cut.lastIndexOf('!'), cut.lastIndexOf('\u060C'));
   return (m > maxChars * 0.5 ? cut.slice(0, m + 1) : cut).trim();
 }
+let elevenQuota = { at: 0, used: 0, limit: 0 };
+async function elevenQuotaCheck() {
+  const now = Date.now();
+  if (now - elevenQuota.at < 60000) return elevenQuota;
+  try {
+    const r = await fetch('https://api.elevenlabs.io/v1/user/subscription', {
+      headers: { 'xi-api-key': ELEVEN_KEY }, signal: AbortSignal.timeout(10000),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      elevenQuota = { at: now, used: Number(j.character_count || 0), limit: Number(j.character_limit || 0) };
+      console.log('eleven quota', elevenQuota.used, '/', elevenQuota.limit, 'left', Math.max(0, elevenQuota.limit - elevenQuota.used));
+    }
+  } catch (e) { console.error('eleven quota check fail', e.message); }
+  return elevenQuota;
+}
 async function elevenTtsMp3(text) {
   if (!ELEVEN_KEY) throw new Error('NO_ELEVEN_KEY');
   const clean = voiceTextFor(text, ELEVEN_MAX_CHARS);
   if (!clean) throw new Error('EMPTY');
+  // Check the real monthly balance first so we never burn a request we know will fail.
+  const q = await elevenQuotaCheck();
+  if (q.limit) {
+    const left = q.limit - q.used;
+    if (left < clean.length) {
+      console.log('eleven quota out: reply needs', clean.length, 'chars, only', left, 'left (used', q.used, '/', q.limit + ') -> text only');
+      const e = new Error('ELEVEN_QUOTA_OUT'); e.status = 402; throw e;
+    }
+  }
   const r = await fetch('https://api.elevenlabs.io/v1/text-to-speech/' + ELEVEN_VOICE_ID + '?output_format=mp3_44100_128', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'xi-api-key': ELEVEN_KEY },
@@ -315,6 +340,7 @@ async function elevenTtsMp3(text) {
   const buf = Buffer.from(await r.arrayBuffer());
   if (buf.length < 2000) throw new Error('eleven tiny ' + buf.length);
   elevenCharsUsed += clean.length;
+  if (elevenQuota.limit) elevenQuota.used += clean.length;
   console.log('eleven tts', clean.length, 'chars', buf.length, 'bytes', 'used', elevenCharsUsed, '/', ELEVEN_MONTH_CHARS);
   return buf;
 }
