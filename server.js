@@ -343,32 +343,69 @@ async function translatePrompt(text) {
     return line.slice(0, 900);
   } catch (e) { console.error('translate prompt', e.status, e.message); return ''; }
 }
-// Free image backend (no key, no Google quota): Pollinations.
+// Free image backend (no key, no Google quota): Pollinations, with proxy fallbacks
+// because Pollinations rate-limits the shared datacenter IPs Render runs on (402/503).
+async function fetchImageBytes(url, ms) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms || 90000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const mime = (r.headers.get('content-type') || '').split(';')[0].trim();
+    if (!r.ok || !mime.startsWith('image/')) {
+      const body = await r.text().catch(() => '');
+      const e = new Error('http ' + r.status + ' ' + mime + ' ' + body.slice(0, 60).replace(/\s+/g, ' '));
+      e.status = r.status;
+      throw e;
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (!buf.length) throw new Error('EMPTY_IMAGE');
+    return { buf, mime };
+  } finally { clearTimeout(timer); }
+}
+function freeImageTargets(q, seed) {
+  const base = 'image.pollinations.ai/prompt/' + q + '?width=1024&height=1024&seed=' + seed;
+  const enc = s => encodeURIComponent(s);
+  return [
+    ['flux', 'https://' + base + '&nologo=true&model=flux'],
+    ['turbo', 'https://' + base + '&nologo=true&model=turbo'],
+    ['wsrv-flux', 'https://wsrv.nl/?output=jpg&w=1024&h=1024&url=' + enc(base + '&nologo=true&model=flux')],
+    ['wsrv-turbo', 'https://wsrv.nl/?output=jpg&w=1024&h=1024&url=' + enc(base + '&model=turbo')],
+  ];
+}
 async function generateImageFree(prompt) {
   const en = (await translatePrompt(prompt)) || prompt;
+  const q = encodeURIComponent(en);
   const seed = Math.floor(Math.random() * 1e9);
-  const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?width=1024&height=1024&nologo=true&model=flux&seed=' + seed;
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 150000);
-  let r;
-  try { r = await fetch(url, { signal: ctl.signal }); }
-  finally { clearTimeout(timer); }
-  if (!r.ok) { const e = new Error('free image ' + r.status); e.status = r.status; throw e; }
-  const mime = (r.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-  const buf = Buffer.from(await r.arrayBuffer());
-  if (!buf.length || !mime.startsWith('image/')) throw new Error('EMPTY_IMAGE');
-  const id = crypto.randomBytes(12).toString('hex');
-  await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
-  return { id, url: '/api/images/' + id, mime, buf };
+  let last = null;
+  for (let round = 0; round < 2; round++) {
+    for (const [name, url] of freeImageTargets(q, seed + round)) {
+      try {
+        const out = await fetchImageBytes(url, 90000);
+        const id = crypto.randomBytes(12).toString('hex');
+        await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, out.mime, out.buf]);
+        console.log('img ok', name, out.mime, out.buf.length);
+        return { id, url: '/api/images/' + id, mime: out.mime, buf: out.buf };
+      } catch (e) {
+        last = e;
+        console.log('img try', name, 'round ' + round, 'failed:', String(e.message).slice(0, 120));
+      }
+    }
+    if (round === 0) await new Promise(r => setTimeout(r, 2000));
+  }
+  throw last || new Error('IMAGE_FAILED');
 }
 // Generate: Gemini first (better quality when its quota exists), free backend as fallback.
 // Edit: Gemini only, the free backend cannot edit an existing image.
+let geminiImgBlockedUntil = 0;
 async function makeImage(prompt, att) {
   if (att) return generateOrEditImage(prompt, att);
-  try {
-    return await generateOrEditImage(prompt, null);
-  } catch (e) {
-    console.error('gemini image failed', e.status, e.message, '-> free backend');
+  if (Date.now() > geminiImgBlockedUntil) {
+    try {
+      return await generateOrEditImage(prompt, null);
+    } catch (e) {
+      if (e.status === 429 || e.status === 403 || e.status === 401) geminiImgBlockedUntil = Date.now() + 10 * 60 * 1000;
+      console.error('gemini image failed', e.status, e.message, '-> free backend');
+    }
   }
   return generateImageFree(prompt);
 }
