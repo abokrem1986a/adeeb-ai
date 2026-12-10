@@ -1213,8 +1213,8 @@ async function setupTelegramWebhook() {
     console.log('tg setChatMenuButton', r3.status, await r3.text().catch(() => ''));
   } catch (e) { console.error('tg setWebhook err', e.message); }
 }
-app.get('/healthz', (req, res) => res.send('ok'));
+app.get('/healthz', (req, res) => res.send('ok ' + (process.env.RENDER_GIT_COMMIT || 'dev')));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 const port = process.env.PORT || 3000;
-app.listen(port, () => { console.log('up on', port); });
+app.listen(port, () => { console.log('up on', port, 'build', process.env.RENDER_GIT_COMMIT || 'dev'); });
 dbReady.then(() => setupTelegramWebhook()).catch(e => console.error('db init failed', e.message));
