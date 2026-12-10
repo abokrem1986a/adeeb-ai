@@ -290,6 +290,35 @@ async function geminiTtsWav(text) {
   const rate = Number((/rate=(\d+)/.exec(mime) || [])[1] || 24000);
   return pcmToWav(Buffer.from(inline.data, 'base64'), rate, 1, 16);
 }
+async function gttsMp3(text) {
+  const t = String(text || '').replace(/[*_`#>]/g, '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 570);
+  if (!t) throw new Error('EMPTY');
+  const chunks = [];
+  for (let i = 0; i < t.length; i += 190) chunks.push(t.slice(i, i + 190));
+  const bufs = [];
+  for (const c of chunks) {
+    const u = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ar&ttsspeed=1&q=' + encodeURIComponent(c);
+    const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64)', 'Referer': 'https://translate.google.com/' } });
+    if (!r.ok) { const e = new Error('gtts http ' + r.status); e.status = r.status; throw e; }
+    const b = Buffer.from(await r.arrayBuffer());
+    if (b.length < 1500) throw new Error('gtts tiny ' + b.length);
+    bufs.push(b);
+  }
+  return Buffer.concat(bufs);
+}
+async function tgSendVoice(chatId, buf, mime, caption) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return { ok: false };
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  if (caption) fd.append('caption', caption);
+  const isWav = /wav/.test(mime || '');
+  fd.append('voice', new Blob([buf], { type: mime || 'audio/mpeg' }), isWav ? 'reply.wav' : 'reply.mp3');
+  const r = await fetch('https://api.telegram.org/bot' + token + '/sendVoice', { method: 'POST', body: fd });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) console.error('tg sendVoice', r.status, JSON.stringify(j).slice(0, 220));
+  return j;
+}
 app.post('/api/tts', auth, wrap(async (req, res) => {
   const text = String((req.body && req.body.text) || '').trim().slice(0, 1500);
   if (!text) return res.status(400).json({ error: 'مفيش نص' });
@@ -606,7 +635,7 @@ async function transcribeAudio(att) {
   const out = parts ? parts.map(x => x.text || '').join('').trim() : '';
   return out.replace(/^[\s"'«»]+|[\s"'«»]+$/g, '');
 }
-async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio }) {
+async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cfg = BOT_CHANNELS[channel];
   const uid = String(userId);
   const hasImage = mediaAtt && mediaAtt.mime && mediaAtt.mime.startsWith('image/');
@@ -756,10 +785,17 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
   const wantVoice = voiceMatch || heard || !u.voice_off;
   await send(uid, reply);
-  if (wantVoice && sendAudio) {
-    geminiTtsWav(reply)
-      .then(wav => { console.log(channel, 'tts ok', uid, wav.length); return sendAudio(uid, wav, reply.slice(0, 900)); })
-      .catch(e => console.error(channel, 'tts fail', e.status || '', e.message));
+  if (wantVoice && (sendVoice || sendAudio)) {
+    const t0 = Date.now();
+    const deliver = (buf, mime) => (sendVoice ? sendVoice(uid, buf, mime, reply.slice(0, 900)) : sendAudio(uid, buf, reply.slice(0, 900)));
+    gttsMp3(reply)
+      .then(mp3 => { console.log(channel, 'tts ok gtts', uid, mp3.length, (Date.now() - t0) + 'ms'); return deliver(mp3, 'audio/mpeg'); })
+      .catch(e => {
+        console.error(channel, 'tts fail gtts', e.status || '', e.message);
+        geminiTtsWav(reply)
+          .then(wav => { console.log(channel, 'tts ok gemini', uid, wav.length, (Date.now() - t0) + 'ms'); return deliver(wav, 'audio/wav'); })
+          .catch(e2 => console.error(channel, 'tts fail gemini', e2.status || '', e2.message));
+      });
   }
 }
 // ---------- WhatsApp Cloud API ----------
@@ -847,6 +883,38 @@ const TG_ACTIONS = {
   '❓ مساعدة': 'help',
   '➕ المزيد': 'more',
 };
+function tgNorm(s) {
+  return String(s || '')
+    .replace(/[\uFE0F\u200D\u20E3]/g, '')
+    .replace(/[^\u0600-\u06FFa-zA-Z]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+const TG_ALIASES = [
+  ['image', ['ارسم صوره', 'ارسم', 'صوره', 'رسم', 'image', 'draw']],
+  ['edit', ['عدل صوره', 'تعديل صوره', 'عدل', 'edit']],
+  ['analyze', ['حلل صوره', 'حلل', 'تحليل', 'analyze']],
+  ['search', ['ابحث', 'بحث', 'search']],
+  ['translate', ['ترجم', 'ترجمه', 'translate']],
+  ['models', ['الموديلات', 'موديلات', 'موديل', 'models']],
+  ['gemini', ['جيمناي برو', 'جيمناي', 'gemini']],
+  ['flow', ['flow', 'فلو']],
+  ['agents', ['المساعدين', 'مساعدين', 'agents']],
+  ['memory', ['اللي فاكره', 'فاكره', 'memory']],
+  ['voice', ['رد صوتي', 'صوتي', 'voice']],
+  ['new', ['محادثه جديده', 'جديده', 'new']],
+  ['help', ['مساعده', 'help']],
+  ['more', ['المزيد', 'مزيد', 'اكتر', 'more']],
+];
+function tgMatchAction(said) {
+  const n = tgNorm(said);
+  if (!n || n.length > 40) return '';
+  for (const [act, list] of TG_ALIASES) {
+    for (const a of list) if (n === tgNorm(a)) return act;
+  }
+  return '';
+}
 function tgSetPending(cid, v) {
   return pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cid, v]);
 }
@@ -862,6 +930,7 @@ async function tgSendMore(cid) {
   return tgApi('sendMessage', { chat_id: cid, text: 'باقي الأوامر — اضغط اللي تحبه:', reply_markup: { inline_keyboard: kb } });
 }
 async function tgAction(cid, action) {
+  console.log('tg act', cid, action);
   if (action === 'models') {
     const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
     return tgSendModelMenu(cid, row && row.model);
@@ -917,6 +986,7 @@ async function tgSendPhoto(chatId, buf, mime, caption) {
   fd.append('chat_id', String(chatId));
   if (caption) fd.append('caption', caption);
   fd.append('photo', new Blob([buf], { type: mime || 'image/png' }), 'image.png');
+  fd.append('reply_markup', JSON.stringify(REPLY_KB));
   const r = await fetch('https://api.telegram.org/bot' + token + '/sendPhoto', { method: 'POST', body: fd });
   if (!r.ok) console.error('tg sendPhoto', r.status, await r.text().catch(() => ''));
 }
@@ -1008,7 +1078,7 @@ app.post('/tg-webhook', (req, res) => {
     const cidS = String(m.chat.id);
     const said = (typeof m.text === 'string' ? m.text : '').trim();
     if (await flowHooks.message(cidS, said)) return;
-    const act = TG_ACTIONS[said]
+    const act = TG_ACTIONS[said] || tgMatchAction(said)
       || (/^(\/models|موديلات|الموديلات|models)$/i.test(said) ? 'models' : '')
       || (/^\/image/i.test(said) ? 'image' : '')
       || (/^\/voice/i.test(said) ? 'voice' : '')
@@ -1029,6 +1099,7 @@ app.post('/tg-webhook', (req, res) => {
       sendMenu: tgSendMenu,
       sendPhoto: tgSendPhoto,
       sendAudio: tgSendAudio,
+      sendVoice: tgSendVoice,
     });
   })().catch(e => console.error('tg', e));
 });
