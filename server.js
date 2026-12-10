@@ -50,6 +50,9 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS tg_messages (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tg_msg_id BIGINT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS user_memory (user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS generated_images (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BYTEA NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS apk_keys (id TEXT PRIMARY KEY, data BYTEA NOT NULL, pass TEXT, created_at TIMESTAMPTZ DEFAULT now());
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS apk_path TEXT;
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS apk_name TEXT;
     CREATE INDEX IF NOT EXISTS idx_wa_phone ON wa_messages(phone, id);
     CREATE INDEX IF NOT EXISTS idx_tg_chat ON tg_messages(chat_id, id);
     CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at DESC);
@@ -1109,6 +1112,7 @@ const MENU_KB = {
     [{ text: '🎬 فيديو (Flow)', callback_data: 'act:video' }, { text: '🎧 تفريغ صوتي', callback_data: 'act:audio' }],
     [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
     [{ text: '🧩 هندسة عكسية', callback_data: 'agent:re' }, { text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }],
+    [{ text: '📎 ارفع APK', callback_data: 'act:apk' }],
     [{ text: '📌 اللي فاكره', callback_data: 'act:memory' }, { text: '🔊 رد صوتي', callback_data: 'act:voice' }],
     [{ text: '🆕 محادثة جديدة', callback_data: 'act:new' }],
     [{ text: '❓ مساعدة', callback_data: 'act:help' }],
@@ -1162,6 +1166,8 @@ const TG_ACTIONS = {
   '🤖 الموديلات': 'models',
   '🧠 جيمناي برو': 'gemini',
   '🎬 Flow': 'flow',
+  '📎 ارفع APK': 'apk',
+  '📎 ارفع apk': 'apk',
   '🧑‍💻 المساعدين': 'agents',
   '📌 اللي فاكره': 'memory',
   '🔊 رد صوتي': 'voice',
@@ -1186,6 +1192,7 @@ const TG_ALIASES = [
   ['models', ['الموديلات', 'موديلات', 'موديل', 'models']],
   ['gemini', ['جيمناي برو', 'جيمناي', 'gemini']],
   ['flow', ['flow', 'فلو']],
+  ['apk', ['ارفع apk', 'رفع apk', 'apk', 'ارفع الملف', 'حلل apk', 'عدل apk']],
   ['agents', ['المساعدين', 'مساعدين', 'agents']],
   ['memory', ['اللي فاكره', 'فاكره', 'memory']],
   ['voice', ['رد صوتي', 'صوتي', 'voice']],
@@ -1216,7 +1223,7 @@ async function tgAction(cid, action) {
     return true;
   }
 }
-const PENDING_ACTIONS = new Set(['image', 'edit', 'analyze', 'search', 'translate', 'research', 'video', 'audio', 'files']);
+const PENDING_ACTIONS = new Set(['image', 'edit', 'analyze', 'search', 'translate', 'research', 'video', 'audio', 'files', 'apk', 'apk_edit']);
 async function tgActionInner(cid, action) {
   if (!PENDING_ACTIONS.has(action)) {
     try { await pool.query('UPDATE tg_users SET pending=NULL WHERE chat_id=$1', [cid]); } catch (e) { console.error('pending clear', e.message); }
@@ -1226,6 +1233,10 @@ async function tgActionInner(cid, action) {
   if (action === 'video') { await tgSetPending(cid, 'video'); return tgSend(cid, '🎬 اكتب وصف الفيديو اللي عايزه، وبعدها تختار المقاس والمدة.'); }
   if (action === 'audio') { await tgSetPending(cid, 'audio'); return tgSend(cid, '🎧 ابعت رسالة صوتية أو ملف صوت، وأنا أطلّعلك نصه.'); }
   if (action === 'files') { await tgSetPending(cid, 'analyze'); return tgSend(cid, '📄 ابعت ملف PDF أو صورة، وأنا أقراه وأحلله.'); }
+  if (action === 'apk') {
+    await tgSetPending(cid, 'apk');
+    return tgSend(cid, '📎 ابعت ملف الـ APK نفسه كـ Document (مش صورة ولا مضغوط).\nهفككه وأحلله بالتفصيل: الباكدج، الإصدار، الصلاحيات، الأنشطة والخدمات، الشهادة، الملفات، السترنجات، وأي حماية.\nوبعدها تقولي عايز تعدل إيه وأنا أبنيه وأوقّعه وأبعتهولك.\nحد تليجرام للبوت: 20 ميجا.');
+  }
   if (action === 'models') {
     const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
     return tgSendModelMenu(cid, row && row.model);
@@ -1261,7 +1272,7 @@ async function tgActionInner(cid, action) {
   }
   if (action === 'new') { await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]); return tgSend(cid, 'بدأنا محادثة جديدة. اكتب طلبك.'); }
   if (action === 'help') {
-    return tgSend(cid, 'أنا بوت ' + BRAND + '. تحت: 🎨 ارسم صورة، 🖼 حلّل صورة، 🤖 الموديلات، ➕ المزيد.\nوجوه «➕ المزيد»: ✏️ عدّل صورة، 🔎 ابحث، 🌐 ترجم، 🧠 جيمناي برو، 🎬 Flow، 🧑‍💻 المساعدين، 📌 اللي فاكره، 🔊 رد صوتي، 🆕 محادثة جديدة، ❓ مساعدة.\nوكمان: رسالة صوتية بترد عليها، وملف PDF بيتلخص، وصورة + وصف لتعديلها.');
+    return tgSend(cid, 'أنا بوت ' + BRAND + '. تحت: 🎨 ارسم صورة، 🖼 حلّل صورة، 🤖 الموديلات، ➕ المزيد.\nوجوه «➕ المزيد»: ✏️ عدّل صورة، 🔎 ابحث، 🌐 ترجم، 🧠 جيمناي برو، 🎬 Flow، 🧑‍💻 المساعدين، 📌 اللي فاكره، 🔊 رد صوتي، 🆕 محادثة جديدة، ❓ مساعدة.\nوكمان: رسالة صوتية بترد عليها، وملف PDF بيتلخص، وصورة + وصف لتعديلها.\nو«📎 ارفع APK»: تبعت ملف APK، البوت يحلله بالتفصيل ويعدّله ويوقّعه ويبعتهولك جاهز للتركيب.');
   }
   return false;
 }
@@ -1309,6 +1320,1049 @@ async function tgDownloadFile(fileId, fallbackMime) {
   const mime = fallbackMime || (p.endsWith('.png') ? 'image/png' : p.endsWith('.pdf') ? 'application/pdf' : p.endsWith('.oga') || p.endsWith('.ogg') ? 'audio/ogg' : 'image/jpeg');
   return { mime, data: buf.toString('base64') };
 }
+// ===================== APK toolkit: analysis (pure Node) =====================
+const zlib = require('zlib');
+const fsx = require('fs');
+const osx = require('os');
+const pathx = require('path');
+const cpx = require('child_process');
+
+const APK_MAX_BYTES = Number(process.env.APK_MAX_BYTES || 22 * 1024 * 1024);
+const APK_MAX_STRINGS = Number(process.env.APK_MAX_STRINGS || 60000);
+
+function apkZipList(buf) {
+  let eocd = -1;
+  const floor = Math.max(0, buf.length - 66000);
+  for (let i = buf.length - 22; i >= floor; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return null;
+  const count = buf.readUInt16LE(eocd + 10);
+  const cdOff = buf.readUInt32LE(eocd + 16);
+  if (cdOff >= buf.length) return null;
+  const out = [];
+  let p = cdOff;
+  for (let i = 0; i < count && p + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(p + 10);
+    const compSize = buf.readUInt32LE(p + 20);
+    const uncompSize = buf.readUInt32LE(p + 24);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const cmtLen = buf.readUInt16LE(p + 32);
+    const lho = buf.readUInt32LE(p + 42);
+    const name = buf.toString('utf8', p + 46, p + 46 + nameLen);
+    out.push({ name, method, compSize, uncompSize, lho });
+    p += 46 + nameLen + extraLen + cmtLen;
+  }
+  return out;
+}
+
+function apkZipRead(buf, e) {
+  const p = e.lho;
+  if (p + 30 > buf.length || buf.readUInt32LE(p) !== 0x04034b50) return null;
+  const nameLen = buf.readUInt16LE(p + 26);
+  const extraLen = buf.readUInt16LE(p + 28);
+  const start = p + 30 + nameLen + extraLen;
+  const data = buf.subarray(start, start + e.compSize);
+  if (e.method === 0) return Buffer.from(data);
+  if (e.method === 8) { try { return zlib.inflateRawSync(data); } catch (err) { return null; } }
+  return null;
+}
+
+function axmlPool(buf, start) {
+  const headerSize = buf.readUInt16LE(start + 2);
+  const count = buf.readUInt32LE(start + 8);
+  const flags = buf.readUInt32LE(start + 16);
+  const stringsStart = buf.readUInt32LE(start + 20);
+  const utf8 = (flags & 0x100) !== 0;
+  const base = start + stringsStart;
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const off = buf.readUInt32LE(start + headerSize + i * 4);
+    let p = base + off;
+    try {
+      if (utf8) {
+        let n = buf[p++]; if (n & 0x80) n = ((n & 0x7f) << 8) | buf[p++];
+        let m = buf[p++]; if (m & 0x80) m = ((m & 0x7f) << 8) | buf[p++];
+        out.push(buf.toString('utf8', p, p + m));
+      } else {
+        let n = buf.readUInt16LE(p); p += 2;
+        if (n & 0x8000) { n = ((n & 0x7fff) << 16) | buf.readUInt16LE(p); p += 2; }
+        out.push(buf.toString('utf16le', p, p + n * 2));
+      }
+    } catch (e) { out.push(''); }
+  }
+  return out;
+}
+
+const ANDROID_ATTR = {
+  0x01010000: 'theme', 0x01010001: 'label', 0x01010002: 'icon', 0x01010003: 'name',
+  0x01010005: 'allowClearUserData', 0x01010006: 'permission', 0x01010007: 'writePermission',
+  0x0101000e: 'enabled', 0x0101000f: 'debuggable', 0x01010010: 'exported', 0x01010011: 'process',
+  0x01010018: 'authorities', 0x0101001b: 'grantUriPermissions', 0x0101001d: 'launchMode',
+  0x01010020: 'description', 0x01010021: 'priority', 0x01010024: 'value', 0x01010025: 'resource',
+  0x01010026: 'readPermission', 0x01010027: 'protectionLevel', 0x01010202: 'targetActivity',
+  0x0101020c: 'minSdkVersion', 0x0101021b: 'versionCode', 0x0101021c: 'versionName',
+  0x01010270: 'targetSdkVersion', 0x01010271: 'maxSdkVersion', 0x01010280: 'allowBackup',
+  0x010102d3: 'hardwareAccelerated', 0x010104ea: 'extractNativeLibs', 0x010104ec: 'usesCleartextTraffic',
+  0x01010527: 'networkSecurityConfig', 0x0101052c: 'roundIcon', 0x01010599: 'foregroundServiceType',
+  0x01010603: 'requestLegacyExternalStorage',
+};
+
+function axmlParse(buf) {
+  const strings = []; let resMap = null;
+  const root = { name: '#root', attrs: {}, children: [] };
+  const stack = [root];
+  let p = 8;
+  const nameOf = (idx) => {
+    const s = strings[idx];
+    if (s) return s;
+    if (resMap && resMap[idx]) return ANDROID_ATTR[resMap[idx]] || ('attr_0x' + resMap[idx].toString(16));
+    return '';
+  };
+  const valueOf = (raw, dt, data) => {
+    if (raw !== 0xffffffff && raw < strings.length) return strings[raw];
+    if (dt === 0x03) return strings[data] || '';
+    if (dt === 0x12) return data ? 'true' : 'false';
+    if (dt === 0x10) return String(data | 0);
+    if (dt === 0x11) return '0x' + (data >>> 0).toString(16);
+    if (dt === 0x01) return '@ref/0x' + (data >>> 0).toString(16);
+    if (dt >= 0x1c && dt <= 0x1f) return '#' + (data >>> 0).toString(16);
+    return String(data);
+  };
+  while (p + 8 <= buf.length) {
+    const type = buf.readUInt16LE(p);
+    const headerSize = buf.readUInt16LE(p + 2);
+    const size = buf.readUInt32LE(p + 4);
+    if (size < 8) break;
+    if (type === 0x0001) {
+      const pool = axmlPool(buf, p);
+      for (let i = 0; i < pool.length; i++) strings[i] = pool[i];
+    } else if (type === 0x0180) {
+      const n = Math.floor((size - headerSize) / 4);
+      resMap = [];
+      for (let i = 0; i < n; i++) resMap[i] = buf.readUInt32LE(p + headerSize + i * 4);
+    } else if (type === 0x0102) {
+      const nameIdx = buf.readUInt32LE(p + 20);
+      const attrStart = buf.readUInt16LE(p + 24);
+      const attrSize = buf.readUInt16LE(p + 26) || 20;
+      const attrCount = buf.readUInt16LE(p + 28);
+      const el = { name: nameOf(nameIdx), attrs: {}, children: [] };
+      for (let i = 0; i < attrCount; i++) {
+        const a = p + 16 + attrStart + i * attrSize;
+        if (a + 20 > buf.length) break;
+        const nsIdx = buf.readUInt32LE(a);
+        const nmIdx = buf.readUInt32LE(a + 4);
+        const raw = buf.readUInt32LE(a + 8);
+        const dt = buf[a + 15];
+        const data = buf.readUInt32LE(a + 16);
+        const key = nameOf(nmIdx);
+        if (!key) continue;
+        el.attrs[key] = valueOf(raw, dt, data);
+        if (nsIdx < strings.length && /android/.test(strings[nsIdx] || '')) el.attrs['android:' + key] = el.attrs[key];
+      }
+      stack[stack.length - 1].children.push(el);
+      stack.push(el);
+    } else if (type === 0x0103) {
+      if (stack.length > 1) stack.pop();
+    }
+    p += size;
+  }
+  return root;
+}
+
+function arscParse(buf) {
+  if (buf.length < 12 || buf.readUInt16LE(0) !== 0x0002) return null;
+  const total = buf.readUInt32LE(4);
+  const tbl = { strings: [], types: new Map(), keys: new Map() };
+  const readTypeChunk = (p, hs, sz, pkgId) => {
+    const id = buf[p + 8];
+    const flags = buf[p + 9];
+    const entryCount = buf.readUInt32LE(p + 12);
+    const entriesStart = buf.readUInt32LE(p + 16);
+    const m = tbl.types.get(pkgId + ':' + id) || new Map();
+    const sparse = (flags & 0x01) !== 0;
+    for (let i = 0; i < entryCount; i++) {
+      let entryIdx = i, off;
+      if (sparse) {
+        entryIdx = buf.readUInt16LE(p + hs + i * 4);
+        off = buf.readUInt16LE(p + hs + i * 4 + 2) * 4;
+      } else {
+        off = buf.readUInt32LE(p + hs + i * 4);
+      }
+      if (off === 0xffffffff) continue;
+      const ep = p + entriesStart + off;
+      if (ep + 8 > buf.length) continue;
+      const esize = buf.readUInt16LE(ep);
+      const eflags = buf.readUInt16LE(ep + 2);
+      const keyIdx = buf.readUInt32LE(ep + 4);
+      if (eflags & 0x0001) { m.set(entryIdx, { keyIdx, complex: true }); continue; }
+      if (ep + esize + 8 > buf.length) continue;
+      const dt = buf[ep + esize + 3];
+      const data = buf.readUInt32LE(ep + esize + 4);
+      m.set(entryIdx, { keyIdx, dt, data });
+    }
+    tbl.types.set(pkgId + ':' + id, m);
+  };
+  let p = buf.readUInt16LE(2);
+  while (p + 8 <= buf.length && p < total) {
+    const t = buf.readUInt16LE(p);
+    const hs = buf.readUInt16LE(p + 2);
+    const sz = buf.readUInt32LE(p + 4);
+    if (sz < 8) break;
+    if (t === 0x0001) { if (!tbl.strings.length) tbl.strings = axmlPool(buf, p); }
+    else if (t === 0x0200) {
+      const pkgId = buf.readUInt32LE(p + 8);
+      const typeStrOff = buf.readUInt32LE(p + 268);
+      const keyStrOff = buf.readUInt32LE(p + 276);
+      try {
+        tbl.keys.set(pkgId, { types: axmlPool(buf, p + typeStrOff), keys: axmlPool(buf, p + keyStrOff) });
+      } catch (e) { tbl.keys.set(pkgId, { types: [], keys: [] }); }
+      let q = p + hs;
+      const end = p + sz;
+      while (q + 8 <= buf.length && q < end) {
+        const it = buf.readUInt16LE(q);
+        const ihs = buf.readUInt16LE(q + 2);
+        const isz = buf.readUInt32LE(q + 4);
+        if (isz < 8) break;
+        if (it === 0x0201) { try { readTypeChunk(q, ihs, isz, pkgId); } catch (e) { console.error('arsc type', e.message); } }
+        q += isz;
+      }
+    }
+    p += sz;
+  }
+  return tbl;
+}
+
+function arscGet(tbl, refHex) {
+  if (!tbl || !refHex) return null;
+  const m = /0x([0-9a-f]+)/i.exec(String(refHex));
+  if (!m) return null;
+  const resid = parseInt(m[1], 16) >>> 0;
+  const pkg = (resid >>> 24) & 0xff, type = (resid >>> 16) & 0xff, entry = resid & 0xffff;
+  const map = tbl.types.get(pkg + ':' + type);
+  if (!map) return null;
+  const e = map.get(entry);
+  if (!e) return null;
+  const k = tbl.keys.get(pkg);
+  const name = k && e.keyIdx < k.keys.length ? k.keys[e.keyIdx] : '';
+  let value = null;
+  if (!e.complex && e.dt === 0x03) value = tbl.strings[e.data] || null;
+  else if (!e.complex && e.dt === 0x12) value = e.data ? 'true' : 'false';
+  else if (!e.complex && e.dt === 0x10) value = String(e.data | 0);
+  else if (!e.complex && e.dt === 0x01) value = '@ref/0x' + (e.data >>> 0).toString(16);
+  return { name, value, typeId: type, entryId: entry };
+}
+
+function dexParse(buf, budget) {
+  if (buf.length < 0x70 || buf.toString('latin1', 0, 4) !== 'dex\n') return null;
+  const strN = buf.readUInt32LE(0x38), strOff = buf.readUInt32LE(0x3c);
+  const typeN = buf.readUInt32LE(0x40), typeOff = buf.readUInt32LE(0x44);
+  const methN = buf.readUInt32LE(0x58);
+  const classN = buf.readUInt32LE(0x60), classOff = buf.readUInt32LE(0x64);
+  const strAt = (i) => {
+    if (i >= strN) return '';
+    const o = buf.readUInt32LE(strOff + i * 4);
+    let p = o, shift = 0;
+    while (p < buf.length) { const b = buf[p++]; if (!(b & 0x80)) break; shift += 7; if (shift > 28) break; }
+    let end = p;
+    while (end < buf.length && buf[end] !== 0) end++;
+    return buf.toString('utf8', p, end);
+  };
+  const want = Math.min(strN, budget);
+  const strings = [];
+  for (let i = 0; i < want; i++) { try { strings.push(strAt(i)); } catch (e) { } }
+  const classes = [];
+  const cn = Math.min(classN, 30000);
+  for (let i = 0; i < cn; i++) {
+    const ci = buf.readUInt32LE(classOff + i * 32);
+    if (ci >= typeN) continue;
+    const si = buf.readUInt32LE(typeOff + ci * 4);
+    const d = strAt(si);
+    if (d) classes.push(d);
+  }
+  return { strings, classes, methods: methN, stringCount: strN };
+}
+
+const APK_PACKERS = [
+  ['libjiagu', '360 Jiagu'], ['libjgdtc', '360 Jiagu'], ['libmobisec', 'Alibaba Mobisec'],
+  ['libnesec', 'NetEase Yidun'], ['libDexHelper', 'Bangcle'], ['libSecShell', 'Bangcle'],
+  ['libchaosvmp', 'ChaosVMP'], ['libnqshield', 'NQ Shield'], ['libappdome', 'Appdome'],
+  ['libpairip', 'Play PairIP'], ['libshell', 'Bangcle shell'], ['libexec.so', 'Tencent Legu'],
+  ['libtosprotection', 'Tencent'], ['libkwscmm', 'Kiwi'], ['libbaiduprotect', 'Baidu'],
+];
+const APK_HINTS = [
+  [/^(com|io|org)\.google\.android\.play\.core/i, 'Google Play Core (in-app updates)'],
+  [/firebase/i, 'Firebase'],
+  [/crashlytics/i, 'Crashlytics'],
+  [/admob|applovin|unityads|ironsource|facebook\.ads/i, 'ads SDK'],
+  [/billingclient/i, 'Google Play Billing'],
+  [/okhttp|retrofit/i, 'OkHttp/Retrofit networking'],
+  [/flutter/i, 'Flutter'],
+  [/reactnative|hermes/i, 'React Native'],
+  [/unity3d|unityplayer/i, 'Unity'],
+  [/com\.facebook\.react/i, 'React Native'],
+  [/libapp\.so/i, 'Flutter engine'],
+];
+const APK_RISK = [
+  [/frida/i, 'Frida hooks mentioned'],
+  [/xposed/i, 'Xposed'],
+  [/magisk/i, 'Magisk'],
+  [/supersu|\/system\/bin\/su|busybox/i, 'root detection'],
+  [/isDebuggerConnected|ptrace/i, 'anti-debug'],
+  [/getSignature|signature.*hash|PackageManager.*signatures/i, 'signature check'],
+  [/safetynet|integrity/i, 'Play Integrity / SafetyNet'],
+  [/tamper|rootbeer|detectRoot|isRooted/i, 'root/tamper detection'],
+  [/proguard|R8/i, 'obfuscation marker'],
+];
+
+
+function apkAnalyze(buf, fileName) {
+  const a = {
+    fileName: fileName || 'app.apk',
+    size: buf.length,
+    sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+    md5: crypto.createHash('md5').update(buf).digest('hex'),
+    entries: 0, manifest: null, res: {}, dex: [], libs: [], assets: [], resDirs: [],
+    signers: [], schemeV2: false, classCount: 0, methodCount: 0,
+    stringsTotal: 0, urls: [], pkgs: [], interesting: [], flags: [], packers: [], hints: [],
+  };
+  const entries = apkZipList(buf);
+  if (!entries) { a.error = 'not-a-zip'; return a; }
+  a.entries = entries.length;
+  const byName = new Map();
+  for (const e of entries) byName.set(e.name, e);
+
+  let tbl = null;
+  const arsc = byName.get('resources.arsc');
+  if (arsc) { const ab = apkZipRead(buf, arsc); if (ab) { try { tbl = arscParse(ab); } catch (e) { tbl = null; } } }
+
+  const mf = byName.get('AndroidManifest.xml');
+  if (mf) {
+    const mb = apkZipRead(buf, mf);
+    if (mb) {
+      let tree = null;
+      try { tree = axmlParse(mb); } catch (e) { tree = null; }
+      if (tree) a.manifest = apkManifest(tree, tbl);
+    }
+  }
+  if (!a.manifest) { a.error = 'no-manifest'; }
+
+  // dex
+  let strBudget = APK_MAX_STRINGS;
+  const allStrings = [];
+  for (const e of entries) {
+    if (!/^classes\d*\.dex$/.test(e.name)) continue;
+    const d = apkZipRead(buf, e);
+    if (!d) continue;
+    const info = dexParse(d, Math.min(strBudget, 30000));
+    if (!info) continue;
+    strBudget -= info.strings.length;
+    a.dex.push({ name: e.name, size: e.uncompSize, classes: info.classes.length, methods: info.methods, strings: info.stringCount });
+    a.classCount += info.classes.length;
+    a.methodCount += info.methods;
+    a.stringsTotal += info.stringCount;
+    for (const s of info.strings) if (s) allStrings.push(s);
+    for (const c of info.classes) {
+      const clean = c.replace(/^L/, '').replace(/;$/, '').replace(/\//g, '.');
+      const parts = clean.split('.');
+      const pfx = parts.slice(0, Math.min(3, Math.max(1, parts.length - 1))).join('.');
+      a.pkgCount = a.pkgCount || new Map();
+      a.pkgCount.set(pfx, (a.pkgCount.get(pfx) || 0) + 1);
+    }
+    if (strBudget <= 0) break;
+  }
+  if (a.pkgCount) {
+    a.pkgs = Array.from(a.pkgCount.entries()).sort((x, y) => y[1] - x[1]).slice(0, 15);
+    delete a.pkgCount;
+  }
+
+  // libs / assets / res
+  for (const e of entries) {
+    if (e.name.startsWith('lib/') && e.name.endsWith('.so')) a.libs.push({ name: e.name, size: e.uncompSize });
+    else if (e.name.startsWith('assets/')) a.assets.push({ name: e.name, size: e.uncompSize });
+  }
+  const resDirSet = new Map();
+  for (const e of entries) {
+    if (!e.name.startsWith('res/')) continue;
+    const d = e.name.split('/')[1] || 'res';
+    resDirSet.set(d, (resDirSet.get(d) || 0) + 1);
+  }
+  a.resDirs = Array.from(resDirSet.entries()).sort((x, y) => y[1] - x[1]);
+  a.resFiles = entries.filter(e => e.name.startsWith('res/')).length;
+
+  // signing: v1 files in META-INF + v2/v3 block
+  for (const e of entries) {
+    if (/^META-INF\/[^/]+\.(RSA|DSA|EC|SF)$/i.test(e.name)) {
+      const d = apkZipRead(buf, e);
+      const rec = { file: e.name, size: e.uncompSize, sha256: d ? crypto.createHash('sha256').update(d).digest('hex') : null };
+      if (d && /\.(RSA|DSA|EC)$/i.test(e.name)) {
+        const cert = apkCertFromPkcs7(d);
+        if (cert) rec.cert = cert;
+      }
+      a.signers.push(rec);
+    }
+  }
+  const tail = buf.subarray(Math.max(0, buf.length - 200000)).toString('latin1');
+  a.schemeV2 = tail.indexOf('APK Sig Block 42') >= 0;
+
+  // strings
+  const seen = new Set();
+  const urlRe = /^https?:\/\/[^\s"'<>]{6,200}$/i;
+  const pkgRe = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){2,}$/;
+  const risky = [];
+  for (const s of allStrings) {
+    if (s.length < 5 || s.length > 200) continue;
+    if (seen.has(s)) continue;
+    seen.add(s);
+    if (urlRe.test(s) && a.urls.length < 25) { a.urls.push(s); continue; }
+    if (pkgRe.test(s) && s.split('.').length >= 3 && a.pkgs.length < 40 && /^(com|net|org|io|eg|me|app|xyz|co)\./.test(s) && a.pkgNames !== 999) {
+      if (!a.pkgNamesArr) a.pkgNamesArr = [];
+      if (a.pkgNamesArr.length < 25) a.pkgNamesArr.push(s);
+      continue;
+    }
+    for (const [re, label] of APK_RISK) {
+      if (re.test(s)) {
+        risky.push(label + ': ' + s.slice(0, 90));
+        if (risky.length > 40) break;
+      }
+    }
+  }
+  a.interesting = risky.slice(0, 20);
+  for (const e of entries) {
+    for (const [needle, label] of APK_PACKERS) {
+      if (e.name.indexOf(needle) >= 0 && a.packers.indexOf(label) < 0) a.packers.push(label);
+    }
+  }
+  for (const s of allStrings) {
+    for (const [re, label] of APK_HINTS) {
+      if (re.test(s) && a.hints.indexOf(label) < 0 && a.hints.length < 12) a.hints.push(label);
+    }
+    if (a.hints.length >= 12) break;
+  }
+
+  apkFlags(a);
+  return a;
+}
+
+function apkManifest(tree, tbl) {
+  const m = { permissions: [], activities: [], services: [], receivers: [], providers: [], features: [], metaKeys: [], queries: [], raw: {} };
+  const find = (node, name) => (node.children || []).find(c => c.name === name);
+  const all = (node, name) => (node.children || []).filter(c => c.name === name);
+  const root = find(tree, 'manifest');
+  if (!root) return m;
+  const at = root.attrs || {};
+  m.package = at.package || '';
+  m.versionName = at.versionName || '';
+  m.versionCode = at.versionCode || '';
+  m.compileSdk = at.compileSdkVersion || at.platformBuildVersionCode || '';
+  const usesSdk = find(root, 'uses-sdk');
+  if (usesSdk) { m.minSdk = usesSdk.attrs.minSdkVersion || ''; m.targetSdk = usesSdk.attrs.targetSdkVersion || ''; }
+  for (const p of all(root, 'uses-permission')) if (p.attrs.name) m.permissions.push({ name: p.attrs.name, max: p.attrs.maxSdkVersion || '' });
+  for (const p of all(root, 'uses-permission-sdk-23')) if (p.attrs.name) m.permissions.push({ name: p.attrs.name, max: p.attrs.maxSdkVersion || '' });
+  for (const p of all(root, 'permission')) if (p.attrs.name) m.permissions.push({ name: p.attrs.name + ' (يُعلن)', max: '' });
+  for (const f of all(root, 'uses-feature')) if (f.attrs.name) m.features.push(f.attrs.name);
+  for (const q of all(root, 'queries')) for (const pk of all(q, 'package')) if (pk.attrs.name) m.queries.push(pk.attrs.name);
+  const app = find(root, 'application');
+  if (!app) return m;
+  const aa = app.attrs || {};
+  m.label = aa.label || '';
+  m.icon = aa.icon || '';
+  m.roundIcon = aa.roundIcon || '';
+  m.debuggable = aa.debuggable === 'true';
+  m.allowBackup = aa.allowBackup;
+  m.cleartext = aa.usesCleartextTraffic;
+  m.appClass = aa.name || '';
+  m.theme = aa.theme || '';
+  m.extractNativeLibs = aa.extractNativeLibs || '';
+  m.networkSecurityConfig = aa.networkSecurityConfig || '';
+  const labelRes = arscGet(tbl, m.label);
+  if (labelRes) { m.labelResName = labelRes.name; if (labelRes.value) m.labelText = labelRes.value; }
+  const iconRes = arscGet(tbl, m.icon);
+  if (iconRes) { m.iconResName = iconRes.name; if (iconRes.value) m.iconValue = iconRes.value; }
+  const grab = (tag, arr) => {
+    for (const el of all(app, tag)) {
+      const at2 = el.attrs || {};
+      const item = { name: at2.name || '', exported: at2.exported, permission: at2.permission || '', actions: [] };
+      for (const f of all(el, 'intent-filter')) {
+        for (const ac of all(f, 'action')) if (ac.attrs.name) item.actions.push(ac.attrs.name);
+        for (const cat of all(f, 'category')) if (cat.attrs.name) item.categories = (item.categories || []).concat(cat.attrs.name);
+        for (const d of all(f, 'data')) if (d.attrs.scheme || d.attrs.host) item.data = (item.data || []).concat([d.attrs.scheme, d.attrs.host].filter(Boolean).join('://'));
+      }
+      arr.push(item);
+    }
+  };
+  grab('activity', m.activities); grab('activity-alias', m.activities);
+  grab('service', m.services); grab('receiver', m.receivers); grab('provider', m.providers);
+  for (const md of all(app, 'meta-data')) if (md.attrs.name) m.metaKeys.push(md.attrs.name);
+  return m;
+}
+
+function apkCertFromPkcs7(der) {
+  try {
+    // walk DER for the first SEQUENCE that looks like an X.509 certificate (starts with 30 82/30 81 and holds 02 01 02 after a tbs SEQUENCE)
+    let best = null;
+    for (let i = 0; i + 4 < der.length; i++) {
+      if (der[i] !== 0x30) continue;
+      const lenB = der[i + 1];
+      let len = 0, hdr = 2;
+      if (lenB & 0x80) {
+        const n = lenB & 0x7f;
+        if (n < 1 || n > 4 || i + 2 + n > der.length) continue;
+        len = 0;
+        for (let k = 0; k < n; k++) len = (len << 8) | der[i + 2 + k];
+        hdr = 2 + n;
+      } else len = lenB;
+      const end = i + hdr + len;
+      if (len < 300 || end > der.length) continue;
+      const body = der.subarray(i + hdr, end);
+      if (body[0] !== 0x30) continue;
+      const inner = body.subarray(2, Math.min(body.length, 200));
+      if (inner.indexOf(Buffer.from([0x02, 0x01, 0x02])) >= 0) { best = der.subarray(i, end); break; }
+    }
+    if (!best) return null;
+    const out = {
+      sha256: crypto.createHash('sha256').update(best).digest('hex'),
+      sha1: crypto.createHash('sha1').update(best).digest('hex'),
+    };
+    const grabStr = (oidHex) => {
+      const oid = Buffer.from(oidHex, 'hex');
+      const at = best.indexOf(oid);
+      if (at < 0) return null;
+      let p = at + oid.length;
+      while (p < best.length && (best[p] === 0x0c || best[p] === 0x13 || best[p] === 0x16 || best[p] === 0x14 || best[p] === 0x1e)) {
+        const l = best[p + 1];
+        if (l > 0 && p + 2 + l <= best.length) {
+          const val = best[p + 2] === 0x1e || best[p] === 0x1e ? best.toString('utf16be', p + 2, p + 2 + l) : best.toString('utf8', p + 2, p + 2 + l);
+          if (val && /[\x20-\x7e\u0600-\u06ff]/.test(val)) return val;
+        }
+        p += 2 + l;
+      }
+      return null;
+    };
+    out.cn = grabStr('550403');
+    out.org = grabStr('55040a');
+    out.country = grabStr('550406');
+    return out;
+  } catch (e) { return null; }
+}
+
+function apkFlags(a) {
+  const f = (level, text) => a.flags.push({ level, text });
+  const m = a.manifest || {};
+  if (m.debuggable) f('high', 'التطبيق debuggable=true — أي حد يقدر يشبك عليه بالدِبَجر ويقرأ البيانات');
+  if (m.allowBackup === 'true') f('mid', 'allowBackup=true — نسخ احتياطي للبيانات ممكن يتسحب بـ adb backup');
+  if (m.cleartext === 'true') f('mid', 'usesCleartextTraffic=true — الترافيك ممكن يمشي HTTP مكشوف');
+  if (!a.signers.length && !a.schemeV2) f('high', 'مفيش توقيع خالص في الملف — مش هيتثبت على أندرويد حديث');
+  if (a.signers.length && !a.schemeV2) f('mid', 'توقيع v1 بس (JAR) — أندرويد 11+ محتاج v2 على الأقل');
+  if (a.packers.length) f('mid', 'في حماية/تغليف: ' + a.packers.join('، ') + ' — فك التغليف بيصعّب التعديل');
+  const exp = [].concat(m.activities || [], m.services || [], m.receivers || [], m.providers || [])
+    .filter(x => x.exported === 'true' && !x.permission);
+  if (exp.length) f('mid', exp.length + ' كومبوننت مكشوف للخارج من غير صلاحية: ' + exp.slice(0, 5).map(x => x.name).join('، '));
+  if (a.libs.length && !(m.extractNativeLibs === 'false')) f('low', 'extractNativeLibs مش false — المكتبات الأصلية بتتفك على الجهاز');
+  if (!m.networkSecurityConfig) f('low', 'مفيش network_security_config — الثقة بالشهادات افتراضية');
+  if (!a.flags.length) f('low', 'مفيش ملاحظات أمنية واضحة من الفحص السريع');
+}
+
+
+// ===================== APK toolkit: report text =====================
+function apkShort(s, n) { const t = String(s == null ? '' : s); return t.length > n ? t.slice(0, n) + '…' : t; }
+
+function apkReport(a) {
+  if (a.error === 'not-a-zip') return 'الملف ده مش APK سليم (مش ZIP). ابعت ملف .apk من غير ما يتغير امتداده.';
+  if (a.error === 'no-manifest') return 'الملف ZIP بس مفيهوش AndroidManifest.xml — يا إما مش APK، يا إما متشفر/متغلف.';
+  const m = a.manifest || {};
+  const L = [];
+  L.push('📦 تحليل APK: ' + a.fileName);
+  L.push('الحجم: ' + (a.size / 1048576).toFixed(2) + ' ميجا — ' + a.entries + ' ملف جوه');
+  L.push('SHA-256: ' + a.sha256);
+  L.push('');
+  L.push('■ الهوية');
+  L.push('الباكدج: ' + (m.package || '—'));
+  L.push('الاسم الظاهر: ' + (m.labelText || m.labelResName || m.label || '—'));
+  L.push('الإصدار: ' + (m.versionName || '—') + ' (كود ' + (m.versionCode || '—') + ')');
+  L.push('minSdk: ' + (m.minSdk || '—') + ' — targetSdk: ' + (m.targetSdk || '—'));
+  L.push('كلاس التطبيق: ' + (m.appClass || '—'));
+  L.push('');
+  L.push('■ الصلاحيات (' + (m.permissions || []).length + ')');
+  for (const p of (m.permissions || []).slice(0, 40)) L.push('• ' + String(p.name).replace('android.permission.', '') + (p.max ? ' (لحد SDK ' + p.max + ')' : ''));
+  if ((m.permissions || []).length > 40) L.push('… وفيه ' + ((m.permissions || []).length - 40) + ' كمان');
+  L.push('');
+  L.push('■ الأنشطة (' + (m.activities || []).length + ')');
+  for (const x of (m.activities || []).slice(0, 20)) {
+    L.push('• ' + x.name + (x.exported === 'true' ? ' [مكشوف]' : '') + (x.actions && x.actions.length ? ' — ' + x.actions.map(s => String(s).replace('android.intent.action.', '')).join(', ') : ''));
+  }
+  if ((m.activities || []).length > 20) L.push('… وفيه ' + ((m.activities || []).length - 20) + ' نشاط كمان');
+  L.push('■ الخدمات (' + (m.services || []).length + '): ' + ((m.services || []).slice(0, 8).map(s => s.name).join('، ') || 'مفيش'));
+  L.push('■ المستقبلات (' + (m.receivers || []).length + '): ' + ((m.receivers || []).slice(0, 8).map(s => s.name).join('، ') || 'مفيش'));
+  L.push('■ المزوّدات (' + (m.providers || []).length + '): ' + ((m.providers || []).slice(0, 8).map(s => s.name + (s.authorities ? ' (' + s.authorities + ')' : '')).join('، ') || 'مفيش'));
+  if ((m.features || []).length) L.push('■ ميزات مطلوبة: ' + m.features.slice(0, 8).map(s => String(s).replace('android.hardware.', '')).join('، '));
+  L.push('');
+  L.push('■ الكود');
+  L.push('DEX: ' + (a.dex.map(d => d.name + ' (' + (d.size / 1048576).toFixed(1) + ' ميجا، ' + d.classes + ' كلاس)').join('، ') || 'مفيش'));
+  L.push('إجمالي الكلاسات: ' + a.classCount + ' — الدوال: ' + a.methodCount);
+  if ((a.pkgs || []).length) L.push('أكبر الحزم: ' + a.pkgs.slice(0, 8).map(p => p[0] + ' (' + p[1] + ')').join('، '));
+  if ((a.pkgNamesArr || []).length) L.push('باكدجات داخلية: ' + a.pkgNamesArr.slice(0, 10).join('، '));
+  L.push('');
+  L.push('■ الملفات');
+  L.push('مكتبات أصلية (' + a.libs.length + '): ' + (a.libs.slice(0, 8).map(l => l.name.replace('lib/', '') + ' ' + Math.round(l.size / 1024) + 'KB').join('، ') || 'مفيش'));
+  L.push('assets (' + a.assets.length + '): ' + (a.assets.slice(0, 8).map(x => x.name.replace('assets/', '')).join('، ') || 'مفيش'));
+  L.push('ملفات res: ' + (a.resFiles || 0) + ' — أكبر مجلدات: ' + (a.resDirs || []).slice(0, 8).map(d => d[0] + '(' + d[1] + ')').join('، '));
+  L.push('');
+  L.push('■ التوقيع');
+  if (!(a.signers || []).length && !a.schemeV2) L.push('مفيش أي توقيع.');
+  for (const s of (a.signers || [])) {
+    L.push('• ' + s.file + (s.cert ? '\n  صاحب الشهادة: ' + [s.cert.cn, s.cert.org, s.cert.country].filter(Boolean).join(' / ') + '\n  SHA-256 للشهادة: ' + s.cert.sha256 + '\n  SHA-1: ' + s.cert.sha1 : ''));
+  }
+  L.push('APK Signature Scheme v2/v3: ' + (a.schemeV2 ? 'موجود' : 'مش موجود'));
+  L.push('');
+  if ((a.packers || []).length) { L.push('■ تغليف/حماية: ' + a.packers.join('، ')); L.push(''); }
+  if ((a.interesting || []).length) {
+    L.push('■ حاجات مريبة أو جديرة بالانتباه في السترنجات');
+    for (const s of a.interesting) L.push('• ' + apkShort(s, 120));
+    L.push('');
+  }
+  if ((a.urls || []).length) {
+    L.push('■ لينكات جوه الكود');
+    for (const u of a.urls.slice(0, 12)) L.push('• ' + apkShort(u, 120));
+    L.push('');
+  }
+  L.push('■ ملاحظات سريعة');
+  for (const f of (a.flags || [])) L.push('• [' + (f.level === 'high' ? 'مهم' : f.level === 'mid' ? 'متوسط' : 'ملاحظة') + '] ' + f.text);
+  L.push('');
+  L.push('■ اللي تقدر تغيّره في الملف ده');
+  L.push('• اسم التطبيق: ' + (m.labelResName ? 'المورد ' + m.labelResName + ' («' + (m.labelText || '') + '»)' : 'مش لاقي اسم مورد واضح'));
+  L.push('• الأيقونة: ' + (m.iconResName || '—') + (m.iconValue ? ' (' + m.iconValue + ')' : ''));
+  L.push('• الباكدج: ' + (m.package || '—') + ' (تغييره بيفصل التطبيق عن نسخته القديمة والتحديثات)');
+  L.push('• الإصدار: ' + (m.versionName || '—') + ' / كود ' + (m.versionCode || '—'));
+  L.push('• أي نص في res/values*/strings.xml (' + (a.stringsTotal || 0) + ' سترنج في DEX + نصوص الموارد)');
+  return L.join('\n');
+}
+
+function apkEditHelp() {
+  return [
+    '📝 عايز تعدّل إيه؟ اكتب التعديل في سطر أو أكتر بالشكل ده:',
+    'الاسم: أديب سكانر',
+    'الباكدج: com.adeeb.scanner',
+    'النسخة: 2.0',
+    'الكود: 20',
+    'كلمة: القديمة = الجديدة',
+    '',
+    'وللأيقونة: ابعت الصورة (PNG) ومعاها كلمة «الأيقونة».',
+    'أنا هفك الملف، أنفّذ التعديل، أبنيه من جديد، أوقّعه، وأبعتهولك ملف جاهز للتركيب.',
+    'ملاحظة: تعديل الكود نفسه (شيل فحص، تغيير منطق) محتاج smali/jadx — قوللي وأنا أطلّعلك الملف مفكوك وأوامر التعديل بالتفصيل.',
+  ].join('\n');
+}
+
+function apkLocalCommands() {
+  return [
+    '🛠 نفس الشغل على جهازك (لو عايز تتحكم بنفسك):',
+    '1) Java (مطلوب لأدوات أندرويد): https://adoptium.net — تثبيت: winget install EclipseAdoptium.Temurin.17.JDK',
+    '2) apktool: https://apktool.org — صفحة المشروع: https://github.com/iBotPeaches/Apktool — تثبيت: brew install apktool (لينكس/ماك) أو نزّل apktool.jar من صفحة الإصدارات',
+    '3) jadx: https://github.com/skylot/jadx — تثبيت: brew install jadx أو نزّل الـ release zip',
+    '4) أدوات البناء (فيها zipalign و apksigner): https://developer.android.com/tools/releases/build-tools',
+    '5) adb: https://developer.android.com/tools/releases/platform-tools',
+    '6) Frida: https://frida.re — تثبيت: pip install frida-tools',
+    '',
+    'الأوامر:',
+    'apktool d app.apk -o app_src',
+    'jadx -d app_java app.apk',
+    'apktool b app_src -o unsigned.apk',
+    'zipalign -f -p 4 unsigned.apk aligned.apk',
+    'apksigner sign --ks my.keystore --out signed.apk aligned.apk',
+    'apksigner verify --print-certs signed.apk',
+    'keytool -printcert -jarfile app.apk',
+    'adb install -r signed.apk',
+  ].join('\n');
+}
+
+
+// ===================== APK toolkit: JRE + apktool + build-tools, patch, sign =====================
+const APK_DIR = process.env.APK_DIR || pathx.join(osx.tmpdir(), 'adeeb-apk');
+const APK_JDK_URL = process.env.APK_JDK_URL || 'https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse';
+const APKTOOL_URL = process.env.APKTOOL_URL || 'https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar';
+const APK_BT_URL = process.env.APK_BT_URL || 'https://dl.google.com/android/repository/build-tools_r34-linux.zip';
+const APK_JAVA_XMX = process.env.APK_JAVA_XMX || '256m';
+let apkToolsReady = false;
+let apkToolsPromise = null;
+
+function apkJavaBin() { return pathx.join(APK_DIR, 'jdk', 'bin', 'java'); }
+function apkToolBin(name) { return pathx.join(APK_DIR, 'build-tools', name); }
+function apkApktoolJar() { return pathx.join(APK_DIR, 'apktool.jar'); }
+
+async function apkDownload(url, dest, label) {
+  const r = await fetch(url, { redirect: 'follow' });
+  if (!r.ok || !r.body) throw new Error('تحميل ' + label + ' فشل: HTTP ' + r.status);
+  const { Readable } = require('stream');
+  await new Promise((resolve, reject) => {
+    const ws = fsx.createWriteStream(dest);
+    Readable.fromWeb(r.body).pipe(ws).on('finish', resolve).on('error', reject);
+  });
+  const st = fsx.statSync(dest);
+  if (st.size < 1024) throw new Error('تحميل ' + label + ' رجع ملف فاضي');
+  return st.size;
+}
+
+async function apkEnsureTools(log) {
+  if (apkToolsReady) return true;
+  if (apkToolsPromise) return apkToolsPromise;
+  apkToolsPromise = (async () => {
+    fsx.mkdirSync(APK_DIR, { recursive: true });
+    if (!fsx.existsSync(apkJavaBin())) {
+      if (log) await log('بجهّز Java على السيرفر (مرة واحدة، ~190 ميجا)…');
+      const tgz = pathx.join(APK_DIR, 'jdk.tgz');
+      await apkDownload(APK_JDK_URL, tgz, 'jdk');
+      cpx.execFileSync('tar', ['xzf', tgz, '-C', APK_DIR], { stdio: 'ignore' });
+      const d = fsx.readdirSync(APK_DIR).find(x => /^jdk/i.test(x) && fsx.statSync(pathx.join(APK_DIR, x)).isDirectory());
+      if (!d) throw new Error('فك ضغط الـ JDK فشل');
+      fsx.renameSync(pathx.join(APK_DIR, d), pathx.join(APK_DIR, 'jdk'));
+      try { fsx.unlinkSync(tgz); } catch (e) { }
+    }
+    if (!fsx.existsSync(apkApktoolJar())) {
+      if (log) await log('بجيب apktool…');
+      await apkDownload(APKTOOL_URL, apkApktoolJar(), 'apktool');
+    }
+    if (!fsx.existsSync(apkToolBin('zipalign'))) {
+      if (log) await log('بجيب أدوات البناء (zipalign/apksigner)…');
+      const z = pathx.join(APK_DIR, 'bt.zip');
+      await apkDownload(APK_BT_URL, z, 'build-tools');
+      let ok = false;
+      try { cpx.execFileSync('unzip', ['-q', '-o', z, '-d', APK_DIR], { stdio: 'ignore' }); ok = true; } catch (e) { ok = false; }
+      if (!ok) {
+        const buf = fsx.readFileSync(z);
+        const list = apkZipList(buf) || [];
+        for (const e of list) {
+          if (e.name.endsWith('/')) continue;
+          const rel = e.name.split('/').slice(1).join('/');
+          if (!rel) continue;
+          const full = pathx.join(APK_DIR, 'build-tools', rel);
+          fsx.mkdirSync(pathx.dirname(full), { recursive: true });
+          const data = apkZipRead(buf, e);
+          if (data) fsx.writeFileSync(full, data);
+        }
+      } else {
+        const d = fsx.readdirSync(APK_DIR).find(x => /^android-\d/.test(x));
+        if (d) fsx.renameSync(pathx.join(APK_DIR, d), pathx.join(APK_DIR, 'build-tools'));
+      }
+      try { fsx.chmodSync(apkToolBin('zipalign'), 0o755); } catch (e) { }
+      try { fsx.unlinkSync(z); } catch (e) { }
+    }
+    if (!fsx.existsSync(apkToolBin('zipalign'))) throw new Error('أدوات البناء مش موجودة بعد التحميل');
+    apkToolsReady = true;
+    return true;
+  })();
+  try { return await apkToolsPromise; } catch (e) { apkToolsPromise = null; throw e; }
+}
+
+function apkRun(cmd, args, opts) {
+  const o = opts || {};
+  return new Promise((resolve) => {
+    const env = Object.assign({}, process.env, { JAVA_HOME: pathx.join(APK_DIR, 'jdk'), PATH: pathx.join(APK_DIR, 'jdk', 'bin') + ':' + (process.env.PATH || '') });
+    let p;
+    try { p = cpx.spawn(cmd, args, { cwd: o.cwd, env }); } catch (e) { return resolve({ code: -1, out: String(e.message) }); }
+    let out = '';
+    const push = (d) => { out += d.toString(); if (out.length > 30000) out = out.slice(-15000); };
+    p.stdout.on('data', push); p.stderr.on('data', push);
+    const t = setTimeout(() => { try { p.kill('SIGKILL'); } catch (e) { } }, o.timeout || 600000);
+    p.on('close', (code) => { clearTimeout(t); resolve({ code, out }); });
+    p.on('error', (e) => { clearTimeout(t); resolve({ code: -1, out: String(e.message) }); });
+  });
+}
+
+async function apkKeystore() {
+  const row = (await pool.query("SELECT data, pass FROM apk_keys WHERE id='default'")).rows[0];
+  if (row && row.data) return { data: row.data, pass: row.pass };
+  const pass = crypto.randomBytes(12).toString('hex');
+  const dir = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'ks-'));
+  const p = pathx.join(dir, 'adeeb.p12');
+  const r = await apkRun(pathx.join(APK_DIR, 'jdk', 'bin', 'keytool'), ['-genkeypair', '-keystore', p, '-storetype', 'PKCS12', '-alias', 'adeeb', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000', '-storepass', pass, '-keypass', pass, '-dname', 'CN=Adeeb, O=Adeeb, C=EG'], { cwd: dir, timeout: 120000 });
+  if (r.code !== 0) throw new Error('keytool فشل: ' + r.out.slice(-200));
+  const data = fsx.readFileSync(p);
+  await pool.query("INSERT INTO apk_keys(id,data,pass) VALUES('default',$1,$2) ON CONFLICT (id) DO NOTHING", [data, pass]);
+  const again = (await pool.query("SELECT data, pass FROM apk_keys WHERE id='default'")).rows[0];
+  return { data: again.data, pass: again.pass };
+}
+
+function apkXmlEsc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function apkValuesFiles(dir) {
+  const out = [];
+  const resDir = pathx.join(dir, 'res');
+  if (!fsx.existsSync(resDir)) return out;
+  for (const d of fsx.readdirSync(resDir)) {
+    if (!/^values/.test(d)) continue;
+    const f = pathx.join(resDir, d, 'strings.xml');
+    if (fsx.existsSync(f)) out.push(f);
+  }
+  return out;
+}
+
+function apkApplyEdits(dir, edits, iconBuf) {
+  const done = [], skipped = [];
+  if (edits.name) {
+    let hit = false;
+    const want = edits.labelRes || 'app_name';
+    for (const f of apkValuesFiles(dir)) {
+      let s = fsx.readFileSync(f, 'utf8');
+      const re = new RegExp('(<string name="' + want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"[^>]*>)([\\s\\S]*?)(</string>)');
+      if (re.test(s)) {
+        s = s.replace(re, (m, a, b, c) => a + apkXmlEsc(edits.name) + c);
+        fsx.writeFileSync(f, s);
+        hit = true;
+        done.push('الاسم في ' + pathx.basename(pathx.dirname(f)) + '/' + pathx.basename(f));
+      }
+    }
+    if (!hit) skipped.push('اسم التطبيق (مفيش مورد ' + want + ')');
+  }
+  if (edits.versionName || edits.versionCode) {
+    const y = pathx.join(dir, 'apktool.yml');
+    if (fsx.existsSync(y)) {
+      let s = fsx.readFileSync(y, 'utf8');
+      if (edits.versionName) { s = s.replace(/versionName:.*$/m, "versionName: '" + edits.versionName + "'"); done.push('versionName = ' + edits.versionName); }
+      if (edits.versionCode) { s = s.replace(/versionCode:.*$/m, 'versionCode: ' + (String(edits.versionCode).replace(/[^0-9]/g, '') || '1')); done.push('versionCode = ' + edits.versionCode); }
+      fsx.writeFileSync(y, s);
+    } else skipped.push('رقم الإصدار (مفيش apktool.yml)');
+  }
+  if (edits.stringFrom) {
+    let n = 0;
+    for (const f of apkValuesFiles(dir)) {
+      let s = fsx.readFileSync(f, 'utf8');
+      if (s.indexOf(edits.stringFrom) < 0) continue;
+      const parts = s.split(/(<string[^>]*>[\s\S]*?<\/string>)/);
+      const out = parts.map(p => {
+        if (!/^<string/.test(p)) return p;
+        const replaced = p.split(edits.stringFrom).join(edits.stringTo);
+        if (replaced !== p) n++;
+        return replaced;
+      });
+      fsx.writeFileSync(f, out.join(''));
+    }
+    if (n) done.push('استبدال «' + edits.stringFrom + '» بـ «' + edits.stringTo + '» في ' + n + ' سترنج');
+    else skipped.push('الاستبدال (مفيش سترنج فيه «' + edits.stringFrom + '»)');
+  }
+  if (iconBuf && edits.icon) {
+    let n = 0;
+    const resDir = pathx.join(dir, 'res');
+    const wantName = (edits.iconRes || 'ic_launcher');
+    const walk = (d) => {
+      for (const x of fsx.readdirSync(d)) {
+        const full = pathx.join(d, x);
+        const st = fsx.statSync(full);
+        if (st.isDirectory()) { walk(full); continue; }
+        const base = pathx.basename(x).replace(/\.(png|webp|jpg|jpeg|xml)$/i, '');
+        if (/^mipmap|^drawable/.test(pathx.basename(d)) && base === wantName) {
+          if (/\.xml$/i.test(x)) { fsx.unlinkSync(full); }
+          fsx.writeFileSync(full.replace(/\.(webp|jpg|jpeg|xml)$/i, '.png'), iconBuf);
+          n++;
+        }
+      }
+    };
+    if (fsx.existsSync(resDir)) walk(resDir);
+    if (n) done.push('الأيقونة اتغيرت في ' + n + ' ملف');
+    else skipped.push('الأيقونة (مفيش ملفات ' + wantName + ')');
+  }
+  return { done, skipped };
+}
+
+async function apkRebuild(job) {
+  const t0 = Date.now();
+  const steps = [];
+  const say = async (msg) => { steps.push({ at: Date.now() - t0, msg }); if (job.log) { try { await job.log(msg); } catch (e) { } } };
+  await apkEnsureTools(say);
+  const work = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'apkjob-'));
+  const src = pathx.join(work, 'app.apk');
+  fsx.writeFileSync(src, job.buf);
+  const dec = pathx.join(work, 'dec');
+  const t1 = Date.now();
+  const d = await apkRun(apkJavaBin(), ['-Xmx' + APK_JAVA_XMX, '-jar', apkApktoolJar(), 'd', '-f', '-s', src, '-o', dec], { cwd: work, timeout: 900000 });
+  if (d.code !== 0 || !fsx.existsSync(pathx.join(dec, 'AndroidManifest.xml'))) throw new Error('فك الملف فشل: ' + d.out.slice(-400));
+  await say('فك الملف (' + Math.round((Date.now() - t1) / 1000) + ' ثانية)');
+  const applied = apkApplyEdits(dec, job.edits || {}, job.iconBuf || null);
+  await say('التعديلات: ' + (applied.done.join('، ') || 'مفيش') + (applied.skipped.length ? ' | اتجاهل: ' + applied.skipped.join('، ') : ''));
+  const unsigned = pathx.join(work, 'unsigned.apk');
+  const bargs = ['-Xmx' + APK_JAVA_XMX, '-jar', apkApktoolJar(), 'b', dec, '-o', unsigned];
+  if (job.edits && job.edits.pkg) bargs.push('--rename-manifest-package', job.edits.pkg);
+  const t2 = Date.now();
+  const b = await apkRun(apkJavaBin(), bargs, { cwd: work, timeout: 900000 });
+  if (b.code !== 0 || !fsx.existsSync(unsigned)) throw new Error('إعادة البناء فشلت: ' + b.out.slice(-500));
+  await say('إعادة البناء (' + Math.round((Date.now() - t2) / 1000) + ' ثانية)');
+  const aligned = pathx.join(work, 'aligned.apk');
+  const z = await apkRun(apkToolBin('zipalign'), ['-f', '-p', '4', unsigned, aligned], { cwd: work, timeout: 180000 });
+  if (z.code !== 0) throw new Error('zipalign فشل: ' + z.out.slice(-300));
+  await say('zipalign تمام');
+  const ks = await apkKeystore();
+  const ksPath = pathx.join(work, 'adeeb.p12');
+  fsx.writeFileSync(ksPath, ks.data);
+  const passFile = pathx.join(work, 'ks.pass');
+  const keyPassFile = pathx.join(work, 'key.pass');
+  fsx.writeFileSync(passFile, ks.pass + '\n');
+  fsx.writeFileSync(keyPassFile, ks.pass + '\n');
+  const signed = pathx.join(work, 'signed.apk');
+  const s = await apkRun(apkToolBin('apksigner'), ['sign', '--ks', ksPath, '--ks-key-alias', 'adeeb', '--ks-pass', 'file:' + passFile, '--key-pass', 'file:' + keyPassFile, '--out', signed, aligned], { cwd: work, timeout: 300000 });
+  if (s.code !== 0 || !fsx.existsSync(signed)) throw new Error('التوقيع فشل: ' + s.out.slice(-400));
+  await say('التوقيع تمام');
+  const v = await apkRun(apkToolBin('apksigner'), ['verify', '--print-certs', '-v', signed], { cwd: work, timeout: 180000 });
+  const verifyLines = v.out.split('\n').filter(x => /Verifies|scheme|Signer #1 certificate (DN|SHA-256)/.test(x)).slice(0, 6).join('\n');
+  if (v.code !== 0) throw new Error('التحقق من التوقيع فشل: ' + v.out.slice(-300));
+  const outBuf = fsx.readFileSync(signed);
+  await say('التحقق تمام (' + Math.round((Date.now() - t0) / 1000) + ' ثانية إجمالي)');
+  try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+  return { buf: outBuf, applied, steps, verify: verifyLines, ms: Date.now() - t0, size: outBuf.length };
+}
+
+// ===================== APK toolkit: Telegram glue =====================
+const APK_TMP = pathx.join(osx.tmpdir(), 'adeeb-apk-files');
+
+function apkParseEdits(text) {
+  const e = {};
+  const lines = String(text || '').split(/\n+/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = /^(الاسم|اسم التطبيق|اسم|name|الباكدج|الباكيج|الباكدچ|package|النسخة|version|versionname|الكود|كود|versioncode|كلمة|نص|string)\s*[:=]\s*(.+)$/i.exec(line);
+    if (m) {
+      const k = m[1].toLowerCase();
+      const v = m[2].trim();
+      if (/^(الاسم|اسم التطبيق|اسم|name)$/.test(k)) e.name = v;
+      else if (/^(الباكدج|الباكيج|الباكدچ|package)$/.test(k)) e.pkg = v;
+      else if (/^(النسخة|version|versionname)$/.test(k)) e.versionName = v;
+      else if (/^(الكود|كود|versioncode)$/.test(k)) e.versionCode = v;
+      else if (/^(كلمة|نص|string)$/.test(k)) {
+        const parts = v.split(/\s*=\s*/);
+        if (parts.length >= 2) { e.stringFrom = parts[0]; e.stringTo = parts.slice(1).join(' = '); }
+      }
+      continue;
+    }
+    let mm = /(?:غير|غيّر|بدل|بدّل|خلي|خلى|خليها|اعمل)\s+الاسم\s+(?:ل|الى|إلى|يبقى|بقى)?\s*[«"']?(.+?)[»"']?$/i.exec(line);
+    if (mm && !e.name) { e.name = mm[1].trim(); continue; }
+    mm = /(?:غير|غيّر|بدل|بدّل)\s+(?:الباكدج|الباكيج)\s+(?:ل|الى|إلى)?\s*([a-zA-Z0-9_.]+)/i.exec(line);
+    if (mm && !e.pkg) { e.pkg = mm[1].trim(); continue; }
+  }
+  if (/ايقون|أيقون|icon/i.test(String(text || ''))) e.icon = true;
+  return e;
+}
+
+async function tgSendDocument(chatId, buf, filename, caption) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return;
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  if (caption) fd.append('caption', String(caption).slice(0, 900));
+  fd.append('document', new Blob([buf], { type: 'application/vnd.android.package-archive' }), filename || 'app.apk');
+  fd.append('reply_markup', JSON.stringify(MENU_BTN));
+  const r = await fetch('https://api.telegram.org/bot' + token + '/sendDocument', { method: 'POST', body: fd });
+  if (!r.ok) {
+    const t = await r.text().catch(() => '');
+    console.error('tg sendDocument', r.status, t.slice(0, 200));
+    throw new Error('sendDocument ' + r.status + ' ' + t.slice(0, 120));
+  }
+}
+
+async function tgDownloadRaw(fileId, maxBytes) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error('no token');
+  const r1 = await fetch('https://api.telegram.org/bot' + token + '/getFile?file_id=' + encodeURIComponent(fileId));
+  const j1 = await r1.json().catch(() => ({}));
+  if (!j1.ok || !j1.result || !j1.result.file_path) throw new Error('getFile: ' + ((j1 && j1.description) || 'failed'));
+  const size = j1.result.file_size || 0;
+  if (size && size > maxBytes) { const e = new Error('SIZE ' + size); e.size = size; throw e; }
+  const r2 = await fetch('https://api.telegram.org/file/bot' + token + '/' + j1.result.file_path);
+  if (!r2.ok) throw new Error('download ' + r2.status);
+  const buf = Buffer.from(await r2.arrayBuffer());
+  if (buf.length > maxBytes) { const e = new Error('SIZE ' + buf.length); e.size = buf.length; throw e; }
+  return buf;
+}
+
+async function handleApkUpload(cid, doc) {
+  const name = (doc && doc.file_name) || 'app.apk';
+  const size = (doc && doc.file_size) || 0;
+  await tgSend(cid, '📎 وصلني ' + name + ' (' + (size / 1048576).toFixed(1) + ' ميجا). بفككه وأحلله…');
+  let buf;
+  try {
+    buf = await tgDownloadRaw(doc.file_id, APK_MAX_BYTES);
+  } catch (e) {
+    if (/^SIZE/.test(e.message)) return tgSend(cid, 'الملف أكبر من ' + Math.round(APK_MAX_BYTES / 1048576) + ' ميجا، وتليجرام نفسه مابيديش البوت ملفات أكبر من 20 ميجا. هاتلي لينك مباشر للـ APK أو نسخة أصغر.');
+    return tgSend(cid, 'مقدرتش أنزّل الملف من تليجرام: ' + String(e.message).slice(0, 140));
+  }
+  fsx.mkdirSync(APK_TMP, { recursive: true });
+  const safe = String(cid).replace(/[^0-9-]/g, '');
+  const file = pathx.join(APK_TMP, safe + '.apk');
+  try { fsx.writeFileSync(file, buf); } catch (e) { console.error('apk save', e.message); }
+  let a;
+  try { a = apkAnalyze(buf, name); } catch (e) { console.error('apk analyze', e.message); return tgSend(cid, 'التحليل وقع: ' + String(e.message).slice(0, 140)); }
+  if (a.error) { await tgSend(cid, apkReport(a)); return tgSend(cid, apkLocalCommands()); }
+  await pool.query("UPDATE tg_users SET apk_path=$2, apk_name=$3, pending='apk_edit' WHERE chat_id=$1", [cid, file, name]);
+  await tgSend(cid, apkReport(a));
+  await tgSend(cid, apkEditHelp());
+  return tgSend(cid, apkLocalCommands());
+}
+
+async function handleApkEdit(cid, text, iconAtt) {
+  const row = (await pool.query('SELECT apk_path, apk_name FROM tg_users WHERE chat_id=$1', [cid])).rows[0] || {};
+  if (!row.apk_path || !fsx.existsSync(row.apk_path)) {
+    await pool.query("UPDATE tg_users SET pending=NULL WHERE chat_id=$1", [cid]);
+    return tgSend(cid, 'مفيش APK محفوظ عندي. اضغط «📎 ارفع APK» وابعت الملف تاني.');
+  }
+  const edits = apkParseEdits(text);
+  if (iconAtt && iconAtt.mime && /png|jpe?g|webp/i.test(iconAtt.mime)) edits.icon = true;
+  if (!edits.name && !edits.pkg && !edits.versionName && !edits.versionCode && !edits.stringFrom && !edits.icon) {
+    return tgSend(cid, 'مش فاهم التعديل. اكتبه بالشكل ده:\n' + apkEditHelp());
+  }
+  let labelRes = null;
+  try {
+    const cur = fsx.readFileSync(row.apk_path);
+    const an = apkAnalyze(cur, row.apk_name || 'app.apk');
+    labelRes = an.manifest && an.manifest.labelResName;
+    if (!edits.iconRes && an.manifest && an.manifest.iconResName) edits.iconRes = an.manifest.iconResName;
+  } catch (e) { console.error('apk pre-analyze', e.message); }
+  if (labelRes) edits.labelRes = labelRes;
+  const buf = fsx.readFileSync(row.apk_path);
+  let iconBuf = null;
+  if (edits.icon && iconAtt && iconAtt.data) {
+    if (!/png/i.test(iconAtt.mime || '')) return tgSend(cid, 'الأيقونة لازم تكون PNG. حوّل الصورة PNG وابعتها تاني (مش هقدر أحوّلها على السيرفر).');
+    iconBuf = Buffer.from(iconAtt.data, 'base64');
+  }
+  const said = [];
+  let lastSent = 0;
+  const log = async (msg) => {
+    said.push(msg);
+    const now = Date.now();
+    if (now - lastSent > 8000) { lastSent = now; try { await tgSend(cid, '⚙️ ' + msg); } catch (e) { } }
+  };
+  await tgSend(cid, '⏳ ماشي، بفك الملف وأنفّذ التعديل وأوقّعه. العملية على سيرفر مجاني بتاخد من دقيقة لخمسة، استنى.');
+  let out;
+  try {
+    out = await apkRebuild({ buf, edits, iconBuf, log });
+  } catch (e) {
+    console.error('apk rebuild', e.message);
+    return tgSend(cid, 'التعديل ما كمّلش: ' + String(e.message).slice(0, 400) + '\n\nالخطوات اللي عدت:\n' + said.join('\n'));
+  }
+  const base = (row.apk_name || 'app.apk').replace(/\.apk$/i, '');
+  const fname = base + '-adeeb.apk';
+  try {
+    await tgSendDocument(cid, out.buf, fname, '✅ الملف المعدّل جاهز — ' + (out.size / 1048576).toFixed(2) + ' ميجا');
+  } catch (e) {
+    return tgSend(cid, 'الملف اتبنى واتوقّع بس الإرسال فشل: ' + String(e.message).slice(0, 200));
+  }
+  const lines = [];
+  lines.push('✅ خلصت. الملف: ' + fname + ' (' + (out.size / 1048576).toFixed(2) + ' ميجا)');
+  lines.push('التعديلات اللي اتنفذت:');
+  for (const d of out.applied.done) lines.push('• ' + d);
+  if (out.applied.skipped.length) { lines.push('اللي ماتعملش:'); for (const s of out.applied.skipped) lines.push('• ' + s); }
+  lines.push('');
+  lines.push('التوقيع:');
+  lines.push(out.verify);
+  lines.push('');
+  lines.push('الخطوات بالترتيب:');
+  for (const s of out.steps) lines.push('• ' + s.msg + ' (+' + (s.at / 1000).toFixed(0) + 'ث)');
+  lines.push('');
+  lines.push('قبل التركيب: لازم تشيل النسخة القديمة من على الموبايل، لأن التوقيع بقى توقيع تاني (مفتاح أديب) فأندرويد هيرفض التحديث فوق القديم.');
+  return tgSend(cid, lines.join('\n'));
+}
+
 const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
 app.post('/tg-webhook', (req, res) => {
   const secOk = req.headers['x-telegram-bot-api-secret-token'] === TG_SECRET;
@@ -1368,6 +2422,7 @@ app.post('/tg-webhook', (req, res) => {
   const bestPhoto = Array.isArray(m.photo) && m.photo.length ? m.photo[m.photo.length - 1] : null;
   const voiceFile = m.voice || m.audio;
   const docFile = m.document && m.document.mime_type && (m.document.mime_type === 'application/pdf' || m.document.mime_type.startsWith('image/')) ? m.document : null;
+  const apkDoc = m.document && ((/\.apk$/i.test(m.document.file_name || '')) || /android\.package-archive/i.test(m.document.mime_type || '')) ? m.document : null;
   (async () => {
     await dbReady;
     let mediaAtt = null;
@@ -1378,6 +2433,11 @@ app.post('/tg-webhook', (req, res) => {
     const said = (typeof m.text === 'string' ? m.text : '').trim();
     const actEarly = TG_ACTIONS[said] || tgMatchAction(said);
     if (actEarly) return tgAction(cidS, actEarly);
+    if (apkDoc) return handleApkUpload(cidS, apkDoc).catch(e => { console.error('apk upload', e.message); return tgSend(cidS, 'حصلت مشكلة في استقبال الملف: ' + String(e.message).slice(0, 160)); });
+    {
+      const st = (await pool.query('SELECT pending FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
+      if (st.pending === 'apk_edit' && said) return handleApkEdit(cidS, said, mediaAtt).catch(e => { console.error('apk edit', e.message); return tgSend(cidS, 'التعديل وقع: ' + String(e.message).slice(0, 200)); });
+    }
     if (await flowHooks.message(cidS, said)) return;
     const act = TG_ACTIONS[said] || tgMatchAction(said)
       || (/^(\/models|موديلات|الموديلات|models)$/i.test(said) ? 'models' : '')
