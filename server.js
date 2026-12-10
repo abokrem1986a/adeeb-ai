@@ -803,13 +803,8 @@ async function tgApi(method, payload) {
 }
 const REPLY_KB = {
   keyboard: [
-    [{ text: '🎨 ارسم صورة' }, { text: '✏️ عدّل صورة' }],
-    [{ text: '🖼 حلّل صورة' }, { text: '🔎 ابحث' }],
-    [{ text: '🌐 ترجم' }, { text: '🤖 الموديلات' }],
-    [{ text: '🧠 جيمناي برو' }, { text: '🎬 Flow' }],
-    [{ text: '🧑‍💻 المساعدين' }, { text: '📌 اللي فاكره' }],
-    [{ text: '🔊 رد صوتي' }, { text: '🆕 محادثة جديدة' }],
-    [{ text: '❓ مساعدة' }],
+    [{ text: '🎨 ارسم صورة' }, { text: '🖼 حلّل صورة' }],
+    [{ text: '🤖 الموديلات' }, { text: '➕ المزيد' }],
   ],
   resize_keyboard: true,
   is_persistent: true,
@@ -822,6 +817,78 @@ async function tgSend(chatId, text, extra) {
     if (i === chunks.length - 1) Object.assign(body, extra || { reply_markup: REPLY_KB });
     await tgApi('sendMessage', body);
   }
+}
+const TG_ACTIONS = {
+  '🎨 ارسم صورة': 'image',
+  '✏️ عدّل صورة': 'edit',
+  '🖼 حلّل صورة': 'analyze',
+  '🔎 ابحث': 'search',
+  '🌐 ترجم': 'translate',
+  '🤖 الموديلات': 'models',
+  '🧠 جيمناي برو': 'gemini',
+  '🎬 Flow': 'flow',
+  '🧑‍💻 المساعدين': 'agents',
+  '📌 اللي فاكره': 'memory',
+  '🔊 رد صوتي': 'voice',
+  '🆕 محادثة جديدة': 'new',
+  '❓ مساعدة': 'help',
+  '➕ المزيد': 'more',
+};
+function tgSetPending(cid, v) {
+  return pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cid, v]);
+}
+async function tgSendMore(cid) {
+  const kb = [
+    [{ text: '✏️ عدّل صورة', callback_data: 'act:edit' }, { text: '🔎 ابحث', callback_data: 'act:search' }],
+    [{ text: '🌐 ترجم', callback_data: 'act:translate' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
+    [{ text: '🎬 Flow', callback_data: 'act:flow' }, { text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }],
+    [{ text: '📌 اللي فاكره', callback_data: 'act:memory' }, { text: '🔊 رد صوتي', callback_data: 'act:voice' }],
+    [{ text: '🆕 محادثة جديدة', callback_data: 'act:new' }, { text: '❓ مساعدة', callback_data: 'act:help' }],
+    [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🖼 حلّل صورة', callback_data: 'act:analyze' }],
+  ];
+  return tgApi('sendMessage', { chat_id: cid, text: 'باقي الأوامر — اضغط اللي تحبه:', reply_markup: { inline_keyboard: kb } });
+}
+async function tgAction(cid, action) {
+  if (action === 'models') {
+    const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
+    return tgSendModelMenu(cid, row && row.model);
+  }
+  if (action === 'more') return tgSendMore(cid);
+  if (action === 'image') { await tgSetPending(cid, 'image'); return tgSend(cid, 'ابعت وصف الصورة اللي عايزها في رسالة، وأنا أرسمها وأبعتلهالك.'); }
+  if (action === 'edit') {
+    const row = (await pool.query('SELECT last_image_id, last_image_prompt FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
+    if (!row || (!row.last_image_id && !row.last_image_prompt)) return tgSend(cid, 'مفيش صورة عملتها قبل كده. اضغط «🎨 ارسم صورة» الأول.');
+    await tgSetPending(cid, 'edit');
+    return tgSend(cid, 'اكتب التعديل اللي عايزه على آخر صورة (مثال: خليها بالليل).');
+  }
+  if (action === 'analyze') { await tgSetPending(cid, 'analyze'); return tgSend(cid, 'ابعت الصورة أو ملف PDF وأنا أقراه وأحلله بالتفصيل.'); }
+  if (action === 'search') { await tgSetPending(cid, 'search'); return tgSend(cid, 'اكتب اللي عايز تبحث عنه، وأنا أدور وأجيبلك النتيجة.'); }
+  if (action === 'translate') { await tgSetPending(cid, 'translate'); return tgSend(cid, 'ابعت النص اللي عايز تترجمه (عربي ↔ إنجليزي).'); }
+  if (action === 'gemini') {
+    await pool.query('UPDATE tg_users SET model=NULL WHERE chat_id=$1', [cid]);
+    return tgSend(cid, 'ردودي النصية بقت من Gemini بمفتاحك (الافتراضي)، وأي موديل تاني تختاره من «🤖 الموديلات» بيبقى احتياطي لما Gemini يزنق.\nملاحظة: اشتراك Gemini Pro بيعمل شغل جوه تطبيق Gemini على الويب، مش في الـ API، فمش بيرفع حدود البوت هنا.\nتجرب Gemini Pro بنفسك: https://gemini.google.com');
+  }
+  if (action === 'flow') {
+    return tgSend(cid, 'Flow خدمة فيديو على الويب، ومش موصولة بالبوت لحد دلوقتي (مش هدّعي إن البوت بيعمل فيديو).\nتفتحها من هنا: https://labs.google/flow\nأول ما نوصلها هتشتغل من نفس الزرار.');
+  }
+  if (action === 'agents') return tgSendMenu(cid);
+  if (action === 'memory') {
+    const row = (await pool.query('SELECT name, agent, model, voice_reply, last_image_id FROM tg_users WHERE chat_id=$1', [cid])).rows[0] || {};
+    const cnt = (await pool.query('SELECT count(*)::int AS n FROM tg_messages WHERE chat_id=$1', [cid])).rows[0].n;
+    const last = (await pool.query("SELECT content FROM tg_messages WHERE chat_id=$1 AND role='user' ORDER BY id DESC LIMIT 3", [cid])).rows.map(r => '• ' + String(r.content).slice(0, 60)).join('\n');
+    return tgSend(cid, '📌 اللي محفوظ عنك في البوت:\nالاسم: ' + (row.name || 'مش معروف') + '\nالمساعد: ' + (AGENTS[row.agent] ? AGENTS[row.agent].name : 'العام') + '\nالموديل: ' + (row.model ? modelLabel(row.model) : 'Gemini ' + MODEL) + '\nالرد الصوتي: ' + (row.voice_reply ? 'مفتوح' : 'مقفول') + '\nرسايل المحادثة الحالية: ' + cnt + (row.last_image_id ? '\nفيه صورة محفوظة تقدر تعدلها' : '') + (last ? '\nآخر طلباتك:\n' + last : ''));
+  }
+  if (action === 'voice') {
+    const row = (await pool.query('INSERT INTO tg_users(chat_id) VALUES($1) ON CONFLICT (chat_id) DO UPDATE SET last_seen=now() RETURNING voice_reply', [cid])).rows[0];
+    const on = !(row && row.voice_reply);
+    await pool.query('UPDATE tg_users SET voice_reply=$2 WHERE chat_id=$1', [cid, on]);
+    return tgSend(cid, on ? 'تمام، ردودي هتوصلك صوت كمان. اضغط الزرار تاني عشان توقفها.' : 'قفلت الرد الصوتي، هرجع أرد نص.');
+  }
+  if (action === 'new') { await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]); return tgSend(cid, 'بدأنا محادثة جديدة. اكتب طلبك.'); }
+  if (action === 'help') {
+    return tgSend(cid, 'أنا بوت ' + BRAND + '. تحت: 🎨 ارسم صورة، 🖼 حلّل صورة، 🤖 الموديلات، ➕ المزيد.\nوجوه «➕ المزيد»: ✏️ عدّل صورة، 🔎 ابحث، 🌐 ترجم، 🧠 جيمناي برو، 🎬 Flow، 🧑‍💻 المساعدين، 📌 اللي فاكره، 🔊 رد صوتي، 🆕 محادثة جديدة، ❓ مساعدة.\nوكمان: رسالة صوتية بترد عليها، وملف PDF بيتلخص، وصورة + وصف لتعديلها.');
+  }
+  return false;
 }
 async function tgSendMenu(chatId) {
   const rows = [];
@@ -876,6 +943,9 @@ app.post('/tg-webhook', (req, res) => {
       await dbReady;
       console.log('tg cb', cid, JSON.stringify(data).slice(0, 40));
       try { await tgApi('answerCallbackQuery', { callback_query_id: cb.id }); } catch (e) { console.error('tg cb answer', e.message); }
+      if (data === 'more' || data.startsWith('act:')) {
+        return tgAction(cid, data === 'more' ? 'more' : data.slice(4));
+      }
       if (data === 'models') {
         const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
         return tgSendModelMenu(cid, row && row.model);
@@ -921,61 +991,15 @@ app.post('/tg-webhook', (req, res) => {
     else if (docFile) mediaAtt = await tgDownloadFile(docFile.file_id, docFile.mime_type);
     const cidS = String(m.chat.id);
     const said = (typeof m.text === 'string' ? m.text : '').trim();
-    if (said === '🤖 الموديلات' || /^(\/models|موديلات|الموديلات|models)$/i.test(said)) {
-      const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cidS])).rows[0];
-      return tgSendModelMenu(cidS, row && row.model);
-    }
-    if (said === '🎨 ارسم صورة' || /^\/image/i.test(said)) {
-      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'image']);
-      return tgSend(cidS, 'ابعت وصف الصورة اللي عايزها في رسالة، وأنا أرسمها وأبعتهالك.');
-    }
-    if (said === '✏️ عدّل صورة') {
-      const row = (await pool.query('SELECT last_image_id, last_image_prompt FROM tg_users WHERE chat_id=$1', [cidS])).rows[0];
-      if (!row || (!row.last_image_id && !row.last_image_prompt)) return tgSend(cidS, 'مفيش صورة عملتها قبل كده. اضغط «🎨 ارسم صورة» الأول.');
-      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'edit']);
-      return tgSend(cidS, 'اكتب التعديل اللي عايزه على آخر صورة (مثال: خليها بالليل).');
-    }
-    if (said === '🖼 حلّل صورة') {
-      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'analyze']);
-      return tgSend(cidS, 'ابعت الصورة أو ملف PDF وأنا أقراه وأحلله بالتفصيل.');
-    }
-    if (said === '🔎 ابحث') {
-      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'search']);
-      return tgSend(cidS, 'اكتب اللي عايز تبحث عنه، وأنا أدور وأجيبلك النتيجة.');
-    }
-    if (said === '🌐 ترجم') {
-      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'translate']);
-      return tgSend(cidS, 'ابعت النص اللي عايز تترجمه (عربي ↔ إنجليزي).');
-    }
-    if (said === '🧠 جيمناي برو') {
-      await pool.query('UPDATE tg_users SET model=NULL WHERE chat_id=$1', [cidS]);
-      return tgSend(cidS, 'ردودي النصية بقت من Gemini بمفتاحك (الافتراضي)، وأي موديل تاني تختاره من «🤖 الموديلات» بيبقى احتياطي لما Gemini يزنق.\nملاحظة: اشتراك Gemini Pro بيعمل شغل جوه تطبيق Gemini على الويب، مش في الـ API، فمش بيرفع حدود البوت هنا.\nتجرب Gemini Pro بنفسك: https://gemini.google.com');
-    }
-    if (said === '🎬 Flow') {
-      return tgSend(cidS, 'Flow خدمة فيديو على الويب، ومش موصولة بالبوت لحد دلوقتي (مش هدّعي إن البوت بيعمل فيديو).\nتفتحها من هنا: https://labs.google/flow\nأول ما نوصلها هتشتغل من نفس الزرار.');
-    }
-    if (said === '📌 اللي فاكره') {
-      const row = (await pool.query('SELECT name, agent, model, voice_reply, last_image_id FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
-      const cnt = (await pool.query('SELECT count(*)::int AS n FROM tg_messages WHERE chat_id=$1', [cidS])).rows[0].n;
-      const last = (await pool.query("SELECT content FROM tg_messages WHERE chat_id=$1 AND role='user' ORDER BY id DESC LIMIT 3", [cidS])).rows.map(r => '• ' + String(r.content).slice(0, 60)).join('\n');
-      return tgSend(cidS, '📌 اللي محفوظ عنك في البوت:\nالاسم: ' + (row.name || 'مش معروف') + '\nالمساعد: ' + (AGENTS[row.agent] ? AGENTS[row.agent].name : 'العام') + '\nالموديل: ' + (row.model ? modelLabel(row.model) : 'Gemini ' + MODEL) + '\nالرد الصوتي: ' + (row.voice_reply ? 'مفتوح' : 'مقفول') + '\nرسايل المحادثة الحالية: ' + cnt + (row.last_image_id ? '\nفيه صورة محفوظة تقدر تعدلها' : '') + (last ? '\nآخر طلباتك:\n' + last : ''));
-    }
-    if (said === '🔊 رد صوتي' || /^\/voice/i.test(said)) {
-      const row = (await pool.query('INSERT INTO tg_users(chat_id) VALUES($1) ON CONFLICT (chat_id) DO UPDATE SET last_seen=now() RETURNING voice_reply', [cidS])).rows[0];
-      const on = !(row && row.voice_reply);
-      await pool.query('UPDATE tg_users SET voice_reply=$2 WHERE chat_id=$1', [cidS, on]);
-      return tgSend(cidS, on ? 'تمام، ردودي هتوصلك صوت كمان. اضغط الزرار تاني عشان توقفها.' : 'قفلت الرد الصوتي، هرجع أرد نص.');
-    }
-    if (said === '🆕 محادثة جديدة' || /^(\/new|جديد|new)$/i.test(said)) {
-      await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cidS]);
-      return tgSend(cidS, 'بدأنا محادثة جديدة. اكتب طلبك.');
-    }
-    if (said === '🧑‍💻 المساعدين' || /^(\/agents|المساعدين)$/i.test(said)) {
-      return tgSendMenu(cidS);
-    }
-    if (said === '❓ مساعدة' || /^(\/help|help|مساعدة)$/i.test(said)) {
-            return tgSend(cidS, 'أنا بوت ' + BRAND + '. الأزرار اللي تحت:\n• 🎨 ارسم صورة — ابعت الوصف وأنا أرسمها.\n• ✏️ عدّل صورة — تعديل على آخر صورة عملتها.\n• 🖼 حلّل صورة — ابعت صورة أو PDF وأنا أقراه وأحلله.\n• 🔎 ابحث — بحث في الويب.\n• 🌐 ترجم — عربي ↔ إنجليزي.\n• 🤖 الموديلات — تختار الموديل اللي يرد بيه.\n• 🧠 جيمناي برو — يرجّع الردود لموديل Gemini الأساسي.\n• 🎬 Flow — خدمة فيديو على الويب (مش موصولة بالبوت لسه).\n• 🧑‍💻 المساعدين — عام/باحث/كاتب/مساعد تطبيقات.\n• 📌 اللي فاكره — اللي البوت حافظه عنك.\n• 🔊 رد صوتي — تشغّل أو توقف الرد الصوتي.\n• 🆕 محادثة جديدة — نمسح اللي فات.\nوكمان: رسالة صوتية بترد عليها، وملف PDF بيتلخص.');
-    }
+    const act = TG_ACTIONS[said]
+      || (/^(\/models|موديلات|الموديلات|models)$/i.test(said) ? 'models' : '')
+      || (/^\/image/i.test(said) ? 'image' : '')
+      || (/^\/voice/i.test(said) ? 'voice' : '')
+      || (/^(\/new|جديد|new)$/i.test(said) ? 'new' : '')
+      || (/^(\/agents|المساعدين)$/i.test(said) ? 'agents' : '')
+      || (/^(\/help|help|مساعدة)$/i.test(said) ? 'help' : '')
+      || (/^(\/more|المزيد|more)$/i.test(said) ? 'more' : '');
+    if (act) return tgAction(cidS, act);
     await botHandle({
       channel: 'tg',
       userId: m.chat.id,
