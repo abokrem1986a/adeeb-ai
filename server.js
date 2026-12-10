@@ -873,7 +873,7 @@ function researchDay() {
 }
 function researchStrip(s) { return String(s || '').replace(/^[\s\d\-\*•.)]+/, '').trim(); }
 async function researchPlan(topic) {
-  const sys = 'انت باحث تقني. من طلب البحث ده، طلّع حاجتين بس: (1) استعلامات بحث إنجليزي قصيرة تغطي كل أجزاء الطلب، بحد أقصى 10. (2) هيكل تقرير من 3 لـ 6 أقسام مناسبين للطلب نفسه. اكتب كل استعلام في سطر يبدأ بـ Q: وكل قسم في سطر يبدأ بـ S: بعده عنوان القسم ثم :: ثم جملة تعليمات عن اللي يتكتب في القسم. من غير أي كلام تاني.';
+  const sys = 'انت باحث تقني. من طلب البحث ده، طلّع حاجتين بس: (1) استعلامات بحث انجليزي قصيرة تغطي كل اجزاء الطلب، بحد اقصى 10، وضيف على الاقل 3 استعلامات بصيغة site: للنطاقات الرسمية المتعلقة بالموضوع (مثال: site:support.google.com و site:one.google.com و site:sheerid.com، او النطاق الرسمي المناسب للطلب). (2) هيكل تقرير من 3 لـ 6 اقسام مناسبين للطلب نفسه. اكتب كل استعلام في سطر يبدا بـ Q: وكل قسم في سطر يبدا بـ S: بعده عنوان القسم ثم :: ثم جملة تعليمات عن اللي يتكتب في القسم. من غير اي كلام تاني.';
   const fallback = { queries: [String(topic).replace(/\s+/g, ' ').slice(0, 300)], sections: RESEARCH_DEFAULT_SECTIONS };
   try {
     const out = await withTimeout(callGemini(sys, [{ role: 'user', content: 'الطلب:\n' + String(topic).slice(0, 3000) }], null, false), 45000, 'research plan');
@@ -897,24 +897,37 @@ async function researchPlan(topic) {
 }
 async function researchCollect(topic, queries, note) {
   const seen = new Map();
-  const add = (h) => { if (!h || !h.url || seen.has(h.url)) return; seen.set(h.url, { n: seen.size + 1, title: String(h.title || '').slice(0, 140), url: h.url, text: String(h.content || '') }); };
+  const trace = [];
+  const add = (h) => { if (!h || !h.url || seen.has(h.url)) return; seen.set(h.url, { n: seen.size + 1, title: String(h.title || '').slice(0, 140), url: h.url, text: String(h.content || ''), opened: false, chars: 0, err: '' }); };
   const list = [String(topic).replace(/\s+/g, ' ').slice(0, 300), ...queries];
   for (let i = 0; i < list.length; i += 3) {
     const batch = list.slice(i, i + 3);
+    const t0 = Date.now();
     const got = await Promise.all(batch.map(q => tavilySearch(q, 5).catch(e => { console.error('research tavily', e.status || '', e.message); return []; })));
+    batch.forEach((q, k) => trace.push({ q: String(q).slice(0, 90), engine: 'Tavily', hits: (got[k] || []).length, ms: Date.now() - t0, err: (got[k] || []).length ? '' : 'مفيش نتايج' }));
     for (const arr of got) for (const h of arr) add(h);
     if (note && seen.size) { try { await note('جمعت ' + seen.size + ' مصدر لحد دلوقتي…'); } catch (e) {} }
   }
-  const sources = [...seen.values()].slice(0, 12);
+  const OFFICIAL = ['google.com','googleblog.com','sheerid.com','wikipedia.org'];
+  const score = (u) => {
+    try { const h = new URL(u).hostname.replace(/^www\./,''); if (/facebook\.com|pinterest\.|quora\.|tiktok\./.test(h)) return -1; if (OFFICIAL.some(d=>h===d||h.endsWith('.'+d))) return 2; if (/\.(edu|gov|ac\.[a-z]{2})$/.test(h)) return 1; return 0; } catch (e) { return 0; }
+  };
+  const all = [...seen.values()].map(x => Object.assign({}, x, { score: score(x.url) })).filter(x => x.score >= 0);
+  all.sort((a,b)=> b.score - a.score || a.n - b.n);
+  const sources = all.slice(0, 12);
+  const officialCount = sources.filter(x=>x.score===2).length;
   let corpus = '';
   for (const s of sources) {
     let text = s.text && s.text.length > 400 ? s.text : '';
-    if (!text) { try { text = await readUrlText(s.url, 3000); } catch (e) { console.error('research read', s.url, e.message); } }
-    if (!text) continue;
+    const t0 = Date.now();
+    if (!text) { try { text = await readUrlText(s.url, 3000); s.opened = true; } catch (e) { s.err = String(e.message || e).slice(0, 60); console.error('research read', s.url, e.message); } }
+    else { s.opened = true; }
+    if (!text) { s.ms = Date.now() - t0; continue; }
+    s.chars = String(text).length; s.ms = Date.now() - t0;
     corpus += '\n[' + s.n + '] ' + s.title + ' — ' + s.url + '\n' + String(text).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
     if (corpus.length > 26000) break;
   }
-  return { sources, corpus };
+  return { sources, corpus, trace };
 }
 async function deepResearchV2(topic, opts) {
   const o = opts || {};
@@ -924,14 +937,14 @@ async function deepResearchV2(topic, opts) {
   const plan = await researchPlan(topic);
   const queries = plan.queries, sections = plan.sections;
   console.log('research queries', queries.length, 'sections', sections.length);
-  const { sources, corpus } = await researchCollect(topic, queries, note);
+  const { sources, corpus, trace } = await researchCollect(topic, queries, note);
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   if (!corpus) throw new Error('لقيت مصادر بس مقدرتش اقرا محتواها');
   const accessed = researchDay();
   const head = '🧠 تقرير بحث: ' + String(topic).replace(/\s+/g, ' ').slice(0, 90) + '\n\n' +
-    'المصادر اللي اتقرأت: ' + sources.length + ' — تاريخ الوصول: ' + accessed + '\n' +
+    'المصادر اللي اتقرأت: ' + sources.length + ' (منها ' + officialCount + ' مصدر رسمي) — تاريخ الوصول: ' + accessed + '\n' +
     'كل معلومة جنبها [رقم المصدر]. التصنيف: مؤكد من Google رسميًا / مؤكد من SheerID رسميًا / تجربة مستخدم منشورة / استنتاج تقني / غير مثبت.\n';
-  const sys = 'انت باحث دقيق بيكتب بالعربي الفصيح البسيط. التزم حرفيًا بالآتي: (1) كل معلومة جنبها رقم مصدرها بين قوسين مربعة زي [3] من المصادر المرفقة فقط. (2) ما تخترعش أي معلومة أو جامعة أو حالة أو رقم مش موجود في المصادر. (3) اللي مش موجود في المصادر اكتبه صريح: «غير مثبت». (4) ممنوع أي بيانات شخصية لطلاب حقيقيين. (5) الجداول نصية بسيطة مفصولة بـ | لأن تيليجرام مش بيعرض جداول. (6) متكتبش مقدمة عامة ولا خاتمة عامة، اكتب محتوى القسم بس. (7) ممنوع أي وسيلة تواصل خاصة أو بيانات شخصية غير منشورة للعامة.';
+  const sys = 'انت باحث دقيق بيكتب بالعربي الفصيح البسيط. التزم حرفيًا بالآتي: (1) كل معلومة جنبها رقم مصدرها بين قوسين مربعة زي [3] من المصادر المرفقة فقط. (2) ما تخترعش أي معلومة أو جامعة أو حالة أو رقم مش موجود في المصادر. (3) اللي مش موجود في المصادر اكتبه صريح: «غير مثبت». (4) ممنوع أي بيانات شخصية لطلاب حقيقيين. (5) الجداول نصية بسيطة مفصولة بـ | لأن تيليجرام مش بيعرض جداول. (6) متكتبش مقدمة عامة ولا خاتمة عامة، اكتب محتوى القسم بس. (7) ممنوع أي وسيلة تواصل خاصة أو بيانات شخصية غير منشورة للعامة. (8) خانة «مؤكد من Google رسميًا» مسموحة فقط لو المصدر من نطاق google.com أو googleblog.com، وخانة «مؤكد من SheerID رسميًا» فقط لو المصدر من sheerid.com؛ ولو المصدر مدونة أو موقع تالت اكتب «مصدر ثالث غير رسمي» جنب المعلومة. (9) لو مفيش مصدر رسمي للمعلومة قولها صريح: «مفيش مصدر رسمي متاح».';
   const parts = [];
   for (const sec of sections) {
     try {
@@ -945,8 +958,14 @@ async function deepResearchV2(topic, opts) {
     }
     if (note) { try { await note('خلصت ' + parts.length + ' من ' + sections.length + ' أقسام…'); } catch (e) {} }
   }
-  const srcLines = sources.map(s => '[' + s.n + '] ' + s.title + '\n' + s.url + ' (تاريخ الوصول: ' + accessed + ')').join('\n');
-  const out = head + '\n' + parts.join('\n\n') + '\n\n━━━━━━━━━━\nالمصادر\n' + srcLines + '\n\n(بحث آلي من مصادر مفتوحة عبر Tavily وقراءة الصفحات. كل رقم مصدر مرجعه اللينك اللي فوقه، واللي مالوش مصدر مكتوب «غير مثبت».)';
+  const srcLines = sources.map(s => '[' + s.n + '] ' + s.title + '\n' + s.url + ' (تاريخ الوصول: ' + accessed + ' — فتحت الصفحة: ' + (s.opened ? 'نعم، ' + s.chars + ' حرف' : 'لأ' + (s.err ? ' (' + s.err + ')' : '')) + ')').join('\n');
+  const openedCount = sources.filter(s => s.opened && s.chars > 0).length;
+  const runLog = '━━━━━━━━━━\nسجل التشغيل (شفافية)\n' +
+    'الاستعلامات: ' + trace.length + ' — المحرك: Tavily للبحث + قارئ صفحات للنص الكامل\n' +
+    trace.map((t, i) => (i + 1) + ') ' + t.q + ' — ' + t.engine + ' — ' + t.hits + ' نتيجة — ' + t.ms + 'ms' + (t.err ? ' — ' + t.err : '')).join('\n') + '\n' +
+    'الصفحات: فتحت وقرأت ' + openedCount + ' من ' + sources.length + ' مصدر (الباقي ظهر في النتايج بس ومتقراش)\n' +
+    'زمن التشغيل الكامل: ' + Math.round((Date.now() - t0) / 1000) + ' ثانية';
+  const out = head + '\n' + parts.join('\n\n') + '\n\n━━━━━━━━━━\nالمصادر\n' + srcLines + '\n\n' + runLog + '\n\n(بحث آلي من مصادر مفتوحة عبر Tavily وقراءة الصفحات. كل رقم مصدر مرجعه اللينك اللي فوقه، واللي مالوش مصدر مكتوب «غير مثبت».)';
   console.log('research done', out.length, Date.now() - t0, 'ms');
   return out;
 }
@@ -979,6 +998,15 @@ app.post('/admin/research', (req, res) => {
   deepResearchV2(topic, {}).then(rep => { const j = researchJobs.get(id); if (j) { j.status = 'done'; j.report = rep; j.ms = Date.now() - j.started; } console.log('research admin done', id, rep.length); })
     .catch(e => { const j = researchJobs.get(id); if (j) { j.status = 'error'; j.error = String(e.message || e).slice(0, 200); } console.error('research admin fail', id, e.status || '', e.message); });
   return res.json({ ok: true, id });
+});
+app.post('/admin/run', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const chatId = String((req.body && req.body.chatId) || '').trim();
+  const text = String((req.body && req.body.text) || '').slice(0, 4000);
+  if (!/^-?[0-9]{5,20}$/.test(chatId) || text.length < 10) return res.status(400).json({ error: 'bad input' });
+  tgResearch(chatId, text).catch(e => console.error('admin run fail', e.message));
+  return res.json({ ok: true, chatId: chatId });
 });
 app.get('/admin/research', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
