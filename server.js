@@ -43,6 +43,7 @@ async function initDb() {
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS pending TEXT;
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS last_image_prompt TEXT;
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS voice_reply BOOLEAN DEFAULT FALSE;
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS voice_off BOOLEAN DEFAULT FALSE;
     ALTER TABLE wa_users ADD COLUMN IF NOT EXISTS model TEXT;
     CREATE TABLE IF NOT EXISTS tg_messages (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tg_msg_id BIGINT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS user_memory (user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
@@ -443,6 +444,17 @@ app.get('/api/images/:id', wrap(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.end(r.rows[0].data);
 }));
+// TEMP diagnostics (guarded): does voice generation work on this key?
+app.get('/diag-tts', async (req, res) => {
+  if (req.query.k !== 'k7f3q9x2m4') return res.sendStatus(404);
+  try {
+    const t0 = Date.now();
+    const wav = await geminiTtsWav('أهلا بيك، دي تجربة صوت من البوت.');
+    return res.json({ ok: true, bytes: wav.length, ms: Date.now() - t0, model: TTS_MODEL });
+  } catch (e) {
+    return res.status(500).json({ ok: false, status: e.status || 0, error: String(e.message).slice(0, 200), model: TTS_MODEL });
+  }
+});
 function shouldUseSearch(agent, text) {
   if (agent === 'researcher') return true;
   return /(?:النهارده|اليوم|سعر|اسعار|أسعار|دولار|ذهب|أخبار|اخبار|مباراة|ماتش|الطقس|توقعات|حاليا|حاليًا|2026|2025)/i.test(text || '');
@@ -741,13 +753,13 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   if (modelNote) reply = modelNote + reply;
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
-  if ((voiceMatch || heard || u.voice_reply) && sendAudio) {
-    try {
-      const wav = await geminiTtsWav(reply);
-      return await sendAudio(uid, wav, reply.slice(0, 900));
-    } catch (e) { console.error('tg tts', e.message); }
-  }
+  const wantVoice = voiceMatch || heard || !u.voice_off;
   await send(uid, reply);
+  if (wantVoice && sendAudio) {
+    geminiTtsWav(reply)
+      .then(wav => { console.log(channel, 'tts ok', uid, wav.length); return sendAudio(uid, wav, reply.slice(0, 900)); })
+      .catch(e => console.error(channel, 'tts fail', e.status || '', e.message));
+  }
 }
 // ---------- WhatsApp Cloud API ----------
 async function waSend(to, text) {
@@ -873,16 +885,16 @@ async function tgAction(cid, action) {
   }
   if (action === 'agents') return tgSendMenu(cid);
   if (action === 'memory') {
-    const row = (await pool.query('SELECT name, agent, model, voice_reply, last_image_id FROM tg_users WHERE chat_id=$1', [cid])).rows[0] || {};
+    const row = (await pool.query('SELECT name, agent, model, voice_off, last_image_id FROM tg_users WHERE chat_id=$1', [cid])).rows[0] || {};
     const cnt = (await pool.query('SELECT count(*)::int AS n FROM tg_messages WHERE chat_id=$1', [cid])).rows[0].n;
     const last = (await pool.query("SELECT content FROM tg_messages WHERE chat_id=$1 AND role='user' ORDER BY id DESC LIMIT 3", [cid])).rows.map(r => '• ' + String(r.content).slice(0, 60)).join('\n');
-    return tgSend(cid, '📌 اللي محفوظ عنك في البوت:\nالاسم: ' + (row.name || 'مش معروف') + '\nالمساعد: ' + (AGENTS[row.agent] ? AGENTS[row.agent].name : 'العام') + '\nالموديل: ' + (row.model ? modelLabel(row.model) : 'Gemini ' + MODEL) + '\nالرد الصوتي: ' + (row.voice_reply ? 'مفتوح' : 'مقفول') + '\nرسايل المحادثة الحالية: ' + cnt + (row.last_image_id ? '\nفيه صورة محفوظة تقدر تعدلها' : '') + (last ? '\nآخر طلباتك:\n' + last : ''));
+    return tgSend(cid, '📌 اللي محفوظ عنك في البوت:\nالاسم: ' + (row.name || 'مش معروف') + '\nالمساعد: ' + (AGENTS[row.agent] ? AGENTS[row.agent].name : 'العام') + '\nالموديل: ' + (row.model ? modelLabel(row.model) : 'Gemini ' + MODEL) + '\nالرد الصوتي: ' + (row.voice_off ? 'مقفول' : 'مفتوح (مع كل رد)') + '\nرسايل المحادثة الحالية: ' + cnt + (row.last_image_id ? '\nفيه صورة محفوظة تقدر تعدلها' : '') + (last ? '\nآخر طلباتك:\n' + last : ''));
   }
   if (action === 'voice') {
-    const row = (await pool.query('INSERT INTO tg_users(chat_id) VALUES($1) ON CONFLICT (chat_id) DO UPDATE SET last_seen=now() RETURNING voice_reply', [cid])).rows[0];
-    const on = !(row && row.voice_reply);
-    await pool.query('UPDATE tg_users SET voice_reply=$2 WHERE chat_id=$1', [cid, on]);
-    return tgSend(cid, on ? 'تمام، ردودي هتوصلك صوت كمان. اضغط الزرار تاني عشان توقفها.' : 'قفلت الرد الصوتي، هرجع أرد نص.');
+    const row = (await pool.query('INSERT INTO tg_users(chat_id) VALUES($1) ON CONFLICT (chat_id) DO UPDATE SET last_seen=now() RETURNING voice_off', [cid])).rows[0];
+    const on = Boolean(row && row.voice_off);
+    await pool.query('UPDATE tg_users SET voice_off=$2 WHERE chat_id=$1', [cid, !on]);
+    return tgSend(cid, on ? 'تمام، رجعت أبعت صوت مع كل رد. اضغط الزرار تاني عشان أوقفه.' : 'قفلت الصوت، هرد نص بس. اضغط الزرار تاني عشان أرجع أبعت صوت.');
   }
   if (action === 'new') { await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]); return tgSend(cid, 'بدأنا محادثة جديدة. اكتب طلبك.'); }
   if (action === 'help') {
