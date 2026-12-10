@@ -78,6 +78,21 @@ module.exports = function registerFlow(app, deps) {
     return j;
   }
 
+  async function fallbackIfStale(id) {
+    const job = (await pool.query('SELECT id,chat_id,prompt,kind,status FROM flow_jobs WHERE id=$1', [id])).rows[0];
+    if (!job || job.kind !== 'image' || job.status !== 'pending') return;
+    await pool.query("UPDATE flow_jobs SET status='failed', error='no worker claim in 45s', finished_at=now() WHERE id=$1", [id]);
+    if (!deps.makeImage || !deps.tgSendPhoto) return;
+    try {
+      const img = await deps.makeImage(job.prompt, null);
+      await deps.tgSendPhoto(job.chat_id, img.buf, img.mime, 'الصورة دي من المحرك المجاني 🎨');
+      console.log('flow image fallback (no claim)', id, img.buf.length);
+    } catch (e) {
+      console.error('flow image fallback failed', id, e.status || '', e.message);
+      await tgSend(job.chat_id, 'معلش، الصورة مطلعتش دلوقتي. جرب تاني بعد شوية.');
+    }
+  }
+
   async function queueDepth() {
     const r = await pool.query("SELECT count(*)::int AS n FROM flow_jobs WHERE status IN ('pending','processing')");
     return r.rows[0].n;
@@ -117,6 +132,7 @@ module.exports = function registerFlow(app, deps) {
       const id = ins.rows[0].id;
       console.log('flow image job', id, chatId, asp);
       await tgSend(chatId, 'بدأت ✅ الصورة بتتعمل على موديل Flow (Nano Banana).\nهتوصلك هنا أول ما تخلص — حوالي دقيقة.');
+      setTimeout(() => { fallbackIfStale(id).catch(e => console.error('flow image stale', e.message)); }, 45000);
       return true;
     },
 
