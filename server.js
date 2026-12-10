@@ -294,6 +294,42 @@ async function generateOrEditImage(prompt, att) {
   await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
   return { id, url: '/api/images/' + id, mime, buf };
 }
+async function translatePrompt(text) {
+  try {
+    const out = await callGemini('أنت مترجم. حوّل وصف الصورة اللي هيوصلك إلى وصف إنجليزي دقيق ومفصل في سطر واحد يصلح لمولّد صور. اكتب الوصف الإنجليزي بس من غير أي كلام إضافي.', [{ role: 'user', content: text }], null, false);
+    const line = String(out || '').split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
+    return line.slice(0, 900);
+  } catch (e) { console.error('translate prompt', e.status, e.message); return ''; }
+}
+// Free image backend (no key, no Google quota): Pollinations.
+async function generateImageFree(prompt) {
+  const en = (await translatePrompt(prompt)) || prompt;
+  const seed = Math.floor(Math.random() * 1e9);
+  const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(en) + '?width=1024&height=1024&nologo=true&model=flux&seed=' + seed;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 150000);
+  let r;
+  try { r = await fetch(url, { signal: ctl.signal }); }
+  finally { clearTimeout(timer); }
+  if (!r.ok) { const e = new Error('free image ' + r.status); e.status = r.status; throw e; }
+  const mime = (r.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (!buf.length || !mime.startsWith('image/')) throw new Error('EMPTY_IMAGE');
+  const id = crypto.randomBytes(12).toString('hex');
+  await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
+  return { id, url: '/api/images/' + id, mime, buf };
+}
+// Generate: Gemini first (better quality when its quota exists), free backend as fallback.
+// Edit: Gemini only, the free backend cannot edit an existing image.
+async function makeImage(prompt, att) {
+  if (att) return generateOrEditImage(prompt, att);
+  try {
+    return await generateOrEditImage(prompt, null);
+  } catch (e) {
+    console.error('gemini image failed', e.status, e.message, '-> free backend');
+  }
+  return generateImageFree(prompt);
+}
 app.get('/api/images/:id', wrap(async (req, res) => {
   const r = await pool.query('SELECT mime,data FROM generated_images WHERE id=$1', [req.params.id]);
   if (!r.rows[0]) return res.sendStatus(404);
@@ -331,7 +367,7 @@ app.post('/api/conversations/:id/send', auth, wrap(async (req, res) => {
   }
   if ((dp && !att) || editAtt) {
     try {
-      const img = await generateOrEditImage(editAtt ? content : dp, editAtt || null);
+      const img = await makeImage(editAtt ? content : dp, editAtt || null);
       const reply = (editAtt ? 'تم تعديل الصورة ✨\n[img]' : 'دي الصورة اللي طلبتها 🎨\n[img]') + img.url;
       await pool.query('INSERT INTO messages(conversation_id,role,content) VALUES($1,$2,$3)', [c.rows[0].id, 'assistant', reply]);
       let t2 = c.rows[0].title;
@@ -460,7 +496,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   if ((dp || editAtt) && sendPhoto) {
     if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
     try {
-      const img = await generateOrEditImage(editAtt ? text : dp, editAtt || null);
+      const img = await makeImage(editAtt ? text : dp, editAtt || null);
       if (channel === 'tg') await pool.query('UPDATE tg_users SET last_image_id=$2 WHERE chat_id=$1', [uid, img.id]);
       await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', editAtt ? '[صورة معدلة]' : '[صورة مصممة]']);
       return await sendPhoto(uid, img.buf, img.mime, editAtt ? 'تم تعديل الصورة ✨\n(تقدر تكتب أي تعديل تاني مباشرة!)' : 'دي الصورة اللي طلبتها 🎨\n(تقدر تكتبلي أي تعديل عليها مباشرة!)');
