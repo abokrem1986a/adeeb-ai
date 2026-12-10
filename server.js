@@ -183,6 +183,10 @@ async function callGemini(system, history, attach, useSearch) {
   const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
   const text = parts ? parts.map(p => p.text || '').join('') : '';
   if (!text) throw new Error('EMPTY');
+  RUN_STATS.gemini++;
+  const um = j.usageMetadata || {};
+  RUN_STATS.tin += Number(um.promptTokenCount || 0);
+  RUN_STATS.tout += Number(um.candidatesTokenCount || 0);
   return text;
 }
 // ---------- OpenRouter (primary for text chat) ----------
@@ -783,6 +787,10 @@ async function transcribeAudio(att) {
 }
 // ---------- web search (Tavily, free tier) ----------
 const TAVILY_KEY = process.env.TAVILY_API_KEY || '';
+const RUN_STATS = { tavily: 0, gemini: 0, tin: 0, tout: 0 };
+function statsSnap() { return { tavily: RUN_STATS.tavily, gemini: RUN_STATS.gemini, tin: RUN_STATS.tin, tout: RUN_STATS.tout }; }
+function statsDelta(a) { return { tavily: RUN_STATS.tavily - a.tavily, gemini: RUN_STATS.gemini - a.gemini, tin: RUN_STATS.tin - a.tin, tout: RUN_STATS.tout - a.tout }; }
+function statsLine(d) { return 'استهلاك: Tavily ' + d.tavily + ' كريدت — Gemini ' + d.gemini + ' نداء — توكنات: مدخل ' + d.tin + ' / مخرج ' + d.tout; }
 async function tavilySearch(q, n) {
   if (!TAVILY_KEY) throw new Error('NO_TAVILY_KEY');
   const r = await fetch('https://api.tavily.com/search', {
@@ -793,6 +801,7 @@ async function tavilySearch(q, n) {
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error('tavily ' + r.status); e.status = r.status; throw e; }
+  RUN_STATS.tavily++;
   return (j.results || []).map(x => ({ title: String(x.title || '').slice(0, 160), url: String(x.url || ''), content: String(x.content || '') }));
 }
 function searchContextBlock(hits) {
@@ -1056,15 +1065,16 @@ async function mReaderPage(engine, q, pageUrl, linkRe) {
 async function multiSearchReport(chatId, query) {
   const q = String(query || '').trim().slice(0, 200);
   if (q.length < 3) { await tgSend(chatId, 'اكتب الاستعلام بعد الأمر، مثال: /multi sheerid student verification'); return; }
-  const t0 = Date.now();
+  const t0 = Date.now(); const snap = statsSnap();
   await tgSend(chatId, '🔎 بحث متعدد المصادر بدأ: ' + q + '\nهجرب Tavily وويكيبيديا وNVD وGitHub وHackerOne وBugcrowd.');
   const runs = await Promise.all([
     mTavily(q), mWiki(q), mNvd(q), mGitHub(q),
     mReaderPage('HackerOne', q, 'https://hackerone.com/hacktivity?queryString=' + encodeURIComponent(q), /hackerone\.com\/reports\//),
     mReaderPage('Bugcrowd', q, 'https://bugcrowd.com/engagements?search=' + encodeURIComponent(q), /bugcrowd\.com\//)
   ]);
-  const seen = new Set(); const items = [];
-  for (const r of runs) for (const h of r.hits) { if (!h.url || seen.has(h.url)) continue; seen.add(h.url); items.push(Object.assign({ engine: r.engine }, h)); }
+  const seen = new Set(); const items = []; let rawHits = 0;
+  for (const r of runs) for (const h of r.hits) { rawHits++; if (!h.url || seen.has(h.url)) continue; seen.add(h.url); items.push(Object.assign({ engine: r.engine }, h)); }
+  const dupes = rawHits - items.length;
   const day = SRC_DAY();
   const lines = items.slice(0, 18).map((x, i) => (i + 1) + ') ' + x.title + '\n' + x.url + '\n[' + x.engine + ' — تاريخ الوصول: ' + day + ']');
   const trace = runs.map(r => '• ' + r.engine + ' — ' + String(r.q).slice(0, 60) + ' — ' + r.hits.length + ' نتيجة — ' + r.ms + 'ms' + (r.err ? ' — خطأ: ' + r.err : '')).join('\n');
@@ -1076,8 +1086,12 @@ async function multiSearchReport(chatId, query) {
     '━━━━━━━━━━\nسجل التشغيل\n' + trace + '\n' +
     (failed.length ? 'محركات فشلت: ' + failed.join(' | ') + '\n' : '') +
     'Google وBing مش مفعّلين: جوجل محتاج مفتاح Custom Search API (١٠٠ استعلام مجاني في اليوم)، وبينج محتاج مفتاح Azure ومدفوع. مفيش مفاتيح في البيئة، فالاتنين مش شغالين.\n' +
+    'منع التكرار: النتايج الخام ' + rawHits + ' — بعد شيل المكرر ' + items.length + ' (اتشال ' + dupes + ')\n' +
+    'قراءة الصفحات: الأمر ده بحث بس، مفيش صفحة اتفتحت واتقرت هنا. اللي بيفتح ويقرأ الصفحات هو بحث التقرير /research.\n' +
+    statsLine(statsDelta(snap)) + '\n' +
     'زمن التشغيل: ' + Math.round((Date.now() - t0) / 1000) + ' ثانية';
   await tgSend(chatId, out);
+  pool.query('INSERT INTO tg_messages(chat_id,role,content) VALUES($1,$2,$3)', [chatId, 'assistant', out]).catch(() => {});
   console.log('multi search ok', chatId, q.slice(0, 40), items.length, Date.now() - t0);
 }
 function parseMultiCommand(text) {
@@ -1177,6 +1191,7 @@ async function jobRun(id, opts) {
     await jobSave(j);
   }
   j.status = steps.some(s => s.status === 'error') ? 'partial' : 'done';
+  if (att._snap) { const d = statsDelta(att._snap); att._tavily = d.tavily; att._gemini = d.gemini; att._tin = d.tin; att._tout = d.tout; }
   j.attempts = att;
   await jobSave(j);
   console.log('job done', j.id, j.status);
@@ -1209,6 +1224,8 @@ async function jobCreate(chatId, query) {
   const attempts = {}; if (pauseAt != null) attempts._pauseAt = pauseAt;
   await pool.query('INSERT INTO research_jobs(id,chat_id,query,steps,log,status,attempts) VALUES($1,$2,$3,$4,$5,$6,$7)',
     [id, chatId, q, JSON.stringify(steps), JSON.stringify([]), 'running', JSON.stringify(attempts)]);
+  attempts._snap = statsSnap();
+  await pool.query('UPDATE research_jobs SET attempts=$2 WHERE id=$1', [id, JSON.stringify(attempts)]);
   await tgSend(chatId, '🧩 مهمة متعددة الخطوات بدأت: ' + id + '\nالاستعلام: ' + q + '\nالخطوات: ' + steps.length + '\nمتابعة السجل: /jobstatus ' + id);
   console.log('job created', id, chatId, q.slice(0, 40), 'pauseAt', pauseAt, 'failOnce', failOnce);
   return id;
@@ -1219,7 +1236,9 @@ async function jobStatusText(id) {
   const steps = j.steps || [];
   const lines = steps.map((s, i) => (i + 1) + ') ' + s.name + ' — ' + (s.status === 'ok' ? ('تمام، ' + (s.hits || []).length + ' نتيجة، ' + s.ms + 'ms') : s.status === 'error' ? ('فشل: ' + s.err) : 'لسه')).join('\n');
   const lg = (j.log || []).map(x => (x.at || '').slice(11, 19) + ' — ' + x.step + ' — محاولة ' + x.attempt + (x.ok ? ' — نجحت (' + (x.n || 0) + ')' : ' — فشلت: ' + x.err)).join('\n');
-  return '🧩 مهمة ' + j.id + '\nالحالة: ' + j.status + '\nالاستعلام: ' + j.query + '\n\n' + lines + '\n\nسجل المحاولات:\n' + (lg || '—');
+  const ju = j.attempts || {};
+  const usage = 'استهلاك المهمة: Tavily ' + (ju._tavily || 0) + ' كريدت — Gemini ' + (ju._gemini || 0) + ' نداء — توكنات: مدخل ' + (ju._tin || 0) + ' / مخرج ' + (ju._tout || 0);
+  return '🧩 مهمة ' + j.id + '\nالحالة: ' + j.status + '\nالاستعلام: ' + j.query + '\n\n' + lines + '\n\nسجل المحاولات:\n' + (lg || '—') + '\n\n' + usage;
 }
 function parseResearchCommand(text) {
   const m = String(text || '').trim().match(/^\/(?:research|بحث)\s+([\s\S]+)$/i);
@@ -1250,6 +1269,19 @@ app.post('/admin/research', (req, res) => {
   deepResearchV2(topic, {}).then(rep => { const j = researchJobs.get(id); if (j) { j.status = 'done'; j.report = rep; j.ms = Date.now() - j.started; } console.log('research admin done', id, rep.length); })
     .catch(e => { const j = researchJobs.get(id); if (j) { j.status = 'error'; j.error = String(e.message || e).slice(0, 200); } console.error('research admin fail', id, e.status || '', e.message); });
   return res.json({ ok: true, id });
+});
+app.get('/admin/last', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const n = Math.min(Number(req.query.n) || 3, 10);
+  pool.query('SELECT chat_id, role, content, created_at FROM tg_messages ORDER BY id DESC LIMIT $1', [n]).then(r => {
+    return res.json({ rows: r.rows.map(x => ({ chat: String(x.chat_id), role: x.role, at: x.created_at, len: String(x.content || '').length, content: String(x.content || '') })) });
+  }).catch(e => { console.error('admin last', e.message); return res.status(500).json({ error: 'db' }); });
+});
+app.get('/admin/job', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  jobGet(String(req.query.id || '')).then(j => { if (!j) return res.sendStatus(404); return res.json(j); }).catch(e => { console.error('admin job', e.message); return res.status(500).json({ error: 'db' }); });
 });
 app.get('/admin/tgmsgs', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
