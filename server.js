@@ -859,6 +859,134 @@ async function deepResearch(topic) {
   const answer = await callGemini(sys, [{ role: 'user', content: 'الموضوع: ' + topic + '\n\nالمصادر:\n' + ctx }], null, false);
   return '🧠 بحث معمّق: ' + String(topic).slice(0, 80) + '\n\n' + String(answer).trim() + '\n\n(مصادر مفتوحة: ويكيبيديا وصفحات اتقرت. بحث جوجل مش متاح على المفتاح المجاني.)';
 }
+// ---------- research v2: multi-query, multi-section, sourced Arabic report ----------
+const RESEARCH_DEFAULT_SECTIONS = [
+  { title: '١) الملخص التنفيذي', ask: 'اكتب ملخص تنفيذي قصير لأهم النتائج، وكل نتيجة جنبها رقم مصدرها.' },
+  { title: '٢) التفاصيل الموثقة', ask: 'اكتب التفاصيل الأساسية اللي طلبها المستخدم، مقسمة بعناوين فرعية قصيرة، وكل معلومة جنبها رقم مصدرها، وأي معلومة مش موجودة في المصادر اكتبها «غير مثبت».' },
+  { title: '٣) الأمثلة والمصادر المباشرة', ask: 'اكتب الأمثلة الموثقة اللي في المصادر، وكل مثال جنبه اللينك المباشر للمصدر، وصفّي بوضوح المؤكد من غير المؤكد. ممنوع اختراع أي اسم أو حالة، وممنوع أي بيانات شخصية أو وسائل تواصل خاصة.' },
+  { title: '٤) ما لم يُثبت ونقاط الضعف', ask: 'اكتب اللي مقدرتش تثبته من الطلب، وليه، وإيه اللي محتاج تأكيد من مصدر رسمي.' },
+];
+const researchJobs = new Map();
+function researchDay() {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+  catch (e) { return new Date().toISOString().slice(0, 10); }
+}
+function researchStrip(s) { return String(s || '').replace(/^[\s\d\-\*•.)]+/, '').trim(); }
+async function researchPlan(topic) {
+  const sys = 'انت باحث تقني. من طلب البحث ده، طلّع حاجتين بس: (1) استعلامات بحث إنجليزي قصيرة تغطي كل أجزاء الطلب، بحد أقصى 10. (2) هيكل تقرير من 3 لـ 6 أقسام مناسبين للطلب نفسه. اكتب كل استعلام في سطر يبدأ بـ Q: وكل قسم في سطر يبدأ بـ S: بعده عنوان القسم ثم :: ثم جملة تعليمات عن اللي يتكتب في القسم. من غير أي كلام تاني.';
+  const fallback = { queries: [String(topic).replace(/\s+/g, ' ').slice(0, 300)], sections: RESEARCH_DEFAULT_SECTIONS };
+  try {
+    const out = await withTimeout(callGemini(sys, [{ role: 'user', content: 'الطلب:\n' + String(topic).slice(0, 3000) }], null, false), 45000, 'research plan');
+    const lines = String(out).split('\n').map(x => x.trim()).filter(Boolean);
+    const queries = [];
+    const sections = [];
+    for (const ln of lines) {
+      if (/^Q\s*:/i.test(ln)) { const q = ln.replace(/^Q\s*:/i, '').trim(); if (q.length > 6 && q.length < 160) queries.push(q); }
+      else if (/^S\s*:/i.test(ln)) {
+        const rest = ln.replace(/^S\s*:/i, '').trim();
+        const idx = rest.indexOf('::');
+        const title = (idx >= 0 ? rest.slice(0, idx) : rest).trim();
+        const ask = (idx >= 0 ? rest.slice(idx + 2) : 'اكتب القسم ده من المصادر المرفقة، وكل معلومة جنبها رقم مصدرها.').trim();
+        if (title) sections.push({ title: title.slice(0, 80), ask: ask.slice(0, 600) });
+      }
+    }
+    if (!queries.length) queries.push(...fallback.queries);
+    if (!sections.length) sections.push(...RESEARCH_DEFAULT_SECTIONS);
+    return { queries: [...new Set(queries)].slice(0, 10), sections: sections.slice(0, 6) };
+  } catch (e) { console.error('research plan fail', e.status || '', e.message); return fallback; }
+}
+async function researchCollect(topic, queries, note) {
+  const seen = new Map();
+  const add = (h) => { if (!h || !h.url || seen.has(h.url)) return; seen.set(h.url, { n: seen.size + 1, title: String(h.title || '').slice(0, 140), url: h.url, text: String(h.content || '') }); };
+  const list = [String(topic).replace(/\s+/g, ' ').slice(0, 300), ...queries];
+  for (let i = 0; i < list.length; i += 3) {
+    const batch = list.slice(i, i + 3);
+    const got = await Promise.all(batch.map(q => tavilySearch(q, 5).catch(e => { console.error('research tavily', e.status || '', e.message); return []; })));
+    for (const arr of got) for (const h of arr) add(h);
+    if (note && seen.size) { try { await note('جمعت ' + seen.size + ' مصدر لحد دلوقتي…'); } catch (e) {} }
+  }
+  const sources = [...seen.values()].slice(0, 12);
+  let corpus = '';
+  for (const s of sources) {
+    let text = s.text && s.text.length > 400 ? s.text : '';
+    if (!text) { try { text = await readUrlText(s.url, 3000); } catch (e) { console.error('research read', s.url, e.message); } }
+    if (!text) continue;
+    corpus += '\n[' + s.n + '] ' + s.title + ' — ' + s.url + '\n' + String(text).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
+    if (corpus.length > 26000) break;
+  }
+  return { sources, corpus };
+}
+async function deepResearchV2(topic, opts) {
+  const o = opts || {};
+  const note = typeof o.note === 'function' ? o.note : null;
+  const t0 = Date.now();
+  if (note) { try { await note('🧠 بحث معمّق بدأ. بخطط الأسئلة…'); } catch (e) {} }
+  const plan = await researchPlan(topic);
+  const queries = plan.queries, sections = plan.sections;
+  console.log('research queries', queries.length, 'sections', sections.length);
+  const { sources, corpus } = await researchCollect(topic, queries, note);
+  if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
+  if (!corpus) throw new Error('لقيت مصادر بس مقدرتش اقرا محتواها');
+  const accessed = researchDay();
+  const head = '🧠 تقرير بحث: ' + String(topic).replace(/\s+/g, ' ').slice(0, 90) + '\n\n' +
+    'المصادر اللي اتقرأت: ' + sources.length + ' — تاريخ الوصول: ' + accessed + '\n' +
+    'كل معلومة جنبها [رقم المصدر]. التصنيف: مؤكد من Google رسميًا / مؤكد من SheerID رسميًا / تجربة مستخدم منشورة / استنتاج تقني / غير مثبت.\n';
+  const sys = 'انت باحث دقيق بيكتب بالعربي الفصيح البسيط. التزم حرفيًا بالآتي: (1) كل معلومة جنبها رقم مصدرها بين قوسين مربعة زي [3] من المصادر المرفقة فقط. (2) ما تخترعش أي معلومة أو جامعة أو حالة أو رقم مش موجود في المصادر. (3) اللي مش موجود في المصادر اكتبه صريح: «غير مثبت». (4) ممنوع أي بيانات شخصية لطلاب حقيقيين. (5) الجداول نصية بسيطة مفصولة بـ | لأن تيليجرام مش بيعرض جداول. (6) متكتبش مقدمة عامة ولا خاتمة عامة، اكتب محتوى القسم بس. (7) ممنوع أي وسيلة تواصل خاصة أو بيانات شخصية غير منشورة للعامة.';
+  const parts = [];
+  for (const sec of sections) {
+    try {
+      const body = await withTimeout(callGemini(sys, [{ role: 'user', content: 'الطلب الكامل:\n' + String(topic).slice(0, 2500) + '\n\nالمصادر المتاحة:\n' + corpus + '\n\nالمطلوب الآن: ' + sec.ask }], null, false), 90000, 'research section');
+      const txt = String(body || '').trim();
+      if (txt) parts.push('━━━━━━━━━━\n' + sec.title + '\n' + txt);
+      console.log('research section ok', sec.title, txt.length);
+    } catch (e) {
+      console.error('research section fail', sec.title, e.status || '', e.message);
+      parts.push('━━━━━━━━━━\n' + sec.title + '\nمعلش، القسم ده وقع: ' + String(e.message).slice(0, 100));
+    }
+    if (note) { try { await note('خلصت ' + parts.length + ' من ' + sections.length + ' أقسام…'); } catch (e) {} }
+  }
+  const srcLines = sources.map(s => '[' + s.n + '] ' + s.title + '\n' + s.url + ' (تاريخ الوصول: ' + accessed + ')').join('\n');
+  const out = head + '\n' + parts.join('\n\n') + '\n\n━━━━━━━━━━\nالمصادر\n' + srcLines + '\n\n(بحث آلي من مصادر مفتوحة عبر Tavily وقراءة الصفحات. كل رقم مصدر مرجعه اللينك اللي فوقه، واللي مالوش مصدر مكتوب «غير مثبت».)';
+  console.log('research done', out.length, Date.now() - t0, 'ms');
+  return out;
+}
+function parseResearchCommand(text) {
+  const m = String(text || '').trim().match(/^\/(?:research|بحث)\s+([\s\S]+)$/i);
+  return m ? m[1].trim().slice(0, 4000) : '';
+}
+async function tgResearch(chatId, topic) {
+  const started = Date.now();
+  await tgSend(chatId, '🧠 تمام، بدأت بحث حقيقي في مصادر مفتوحة. هياخد من دقيقة لـ ٣ دقايق، وهبعتلك التقرير على أجزاء.');
+  let lastNote = 0;
+  const note = async (msg) => { const now = Date.now(); if (now - lastNote < 20000) return; lastNote = now; try { await tgSend(chatId, msg); } catch (e) {} };
+  try {
+    const rep = await deepResearchV2(topic, { note });
+    await pool.query('INSERT INTO tg_messages(chat_id,role,content) VALUES($1,$2,$3)', [chatId, 'assistant', rep]).catch(() => {});
+    await tgSend(chatId, rep);
+    console.log('tg research ok', chatId, rep.length, Date.now() - started);
+  } catch (e) {
+    console.error('tg research fail', chatId, e.status || '', e.message);
+    await tgSend(chatId, 'معلش، البحث وقع: ' + String(e.message).slice(0, 150)).catch(() => {});
+  }
+}
+app.post('/admin/research', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const topic = String((req.body && req.body.topic) || '').slice(0, 6000);
+  if (topic.length < 20) return res.status(400).json({ error: 'topic too short' });
+  const id = crypto.randomBytes(8).toString('hex');
+  researchJobs.set(id, { status: 'running', started: Date.now(), report: '' });
+  deepResearchV2(topic, {}).then(rep => { const j = researchJobs.get(id); if (j) { j.status = 'done'; j.report = rep; j.ms = Date.now() - j.started; } console.log('research admin done', id, rep.length); })
+    .catch(e => { const j = researchJobs.get(id); if (j) { j.status = 'error'; j.error = String(e.message || e).slice(0, 200); } console.error('research admin fail', id, e.status || '', e.message); });
+  return res.json({ ok: true, id });
+});
+app.get('/admin/research', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const j = researchJobs.get(String(req.query.id || ''));
+  if (!j) return res.sendStatus(404);
+  return res.json(j);
+});
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cfg = BOT_CHANNELS[channel];
   const uid = String(userId);
@@ -905,7 +1033,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
     await send(uid, '🔎 ببحث… بجمع من مصادر مفتوحة وألخصهم.');
     let rep;
-    try { rep = await deepResearch(text); }
+    try { rep = await deepResearchV2(text, { note: async (m) => { try { await tgSend(uid, m); } catch (e) {} } }); }
     catch (e) { console.error('research', e.status || '', e.message); rep = 'معلش، البحث العميق وقع: ' + String(e.message).slice(0, 120); }
     await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', rep]);
     await send(uid, rep);
@@ -2732,6 +2860,8 @@ app.post('/tg-webhook', (req, res) => {
       if(process.env.PUBLIC_LOOKUP_ENABLED!=='1') return tgSend(String(m.chat.id),'استعلامات النطاق مش مفعّلة دلوقتي.');
       return tgPublicLookup(m.chat,domainLookup,m.message_id);
     }
+    const researchAsk=parseResearchCommand(m.text);
+    if(researchAsk) return tgResearch(String(m.chat.id),researchAsk).catch(e=>console.error('tg research route',e.message));
     let mediaAtt = null;
     if (bestPhoto) mediaAtt = await tgDownloadFile(bestPhoto.file_id);
     else if (voiceFile) mediaAtt = await tgDownloadFile(voiceFile.file_id, voiceFile.mime_type || 'audio/ogg');
