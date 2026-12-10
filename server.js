@@ -979,7 +979,11 @@ async function tgAction(cid, action) {
     return true;
   }
 }
+const PENDING_ACTIONS = new Set(['image', 'edit', 'analyze', 'search', 'translate']);
 async function tgActionInner(cid, action) {
+  if (!PENDING_ACTIONS.has(action)) {
+    try { await pool.query('UPDATE tg_users SET pending=NULL WHERE chat_id=$1', [cid]); } catch (e) { console.error('pending clear', e.message); }
+  }
   if (action === 'models') {
     const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
     return tgSendModelMenu(cid, row && row.model);
@@ -1130,6 +1134,8 @@ app.post('/tg-webhook', (req, res) => {
     else if (docFile) mediaAtt = await tgDownloadFile(docFile.file_id, docFile.mime_type);
     const cidS = String(m.chat.id);
     const said = (typeof m.text === 'string' ? m.text : '').trim();
+    const actEarly = TG_ACTIONS[said] || tgMatchAction(said);
+    if (actEarly) return tgAction(cidS, actEarly);
     if (await flowHooks.message(cidS, said)) return;
     const act = TG_ACTIONS[said] || tgMatchAction(said)
       || (/^(\/models|موديلات|الموديلات|models)$/i.test(said) ? 'models' : '')
