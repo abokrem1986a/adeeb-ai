@@ -696,6 +696,25 @@ async function transcribeAudio(att) {
   const out = parts ? parts.map(x => x.text || '').join('').trim() : '';
   return out.replace(/^[\s"'«»]+|[\s"'«»]+$/g, '');
 }
+// ---------- web search (Tavily, free tier) ----------
+const TAVILY_KEY = process.env.TAVILY_API_KEY || '';
+async function tavilySearch(q, n) {
+  if (!TAVILY_KEY) throw new Error('NO_TAVILY_KEY');
+  const r = await fetch('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TAVILY_KEY },
+    body: JSON.stringify({ query: String(q).slice(0, 380), search_depth: 'basic', max_results: Math.min(Number(n) || 5, 8), include_answer: false }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error('tavily ' + r.status); e.status = r.status; throw e; }
+  return (j.results || []).map(x => ({ title: String(x.title || '').slice(0, 160), url: String(x.url || ''), content: String(x.content || '') }));
+}
+function searchContextBlock(hits) {
+  if (!hits || !hits.length) return '';
+  return '\n\nنتايج بحث حديثة من الويب (دي أحدث من معلوماتك، استخدمها كأساس للرد، واذكر المصادر بأرقام زي [1] في آخر الرد مع اللينك):\n' +
+    hits.map((h, i) => '[' + (i + 1) + '] ' + h.title + ' — ' + h.url + '\n' + String(h.content || '').slice(0, 700)).join('\n\n');
+}
 // ---------- deep research (open sources only: Wikipedia + page reader; no Google search on the free key) ----------
 function hrStrip(h) {
   return String(h || '').replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '')
@@ -730,6 +749,11 @@ async function deepResearch(topic) {
   } catch (e) { console.error('research plan', e.message); }
   if (!questions.length) questions = [String(topic).slice(0, 120)];
   const seen = new Set(); const sources = [];
+  if (TAVILY_KEY) {
+    try {
+      for (const h of await tavilySearch(topic, 6)) { if (!seen.has(h.url)) { seen.add(h.url); sources.push(h); } }
+    } catch (e) { console.error('research tavily', e.status || '', e.message); }
+  }
   for (const h of await wikiHits(String(topic).slice(0, 120), 3)) { if (!seen.has(h.url)) { seen.add(h.url); sources.push(h); } }
   for (const q of questions) {
     if (sources.length >= 5) break;
@@ -739,7 +763,8 @@ async function deepResearch(topic) {
   }
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   const docs = [];
-  for (const s of sources.slice(0, 4)) {
+  for (const s of sources.slice(0, 5)) {
+    if (s.content && s.content.length > 200) { docs.push({ url: s.url, title: s.title, text: String(s.content).slice(0, 2500) }); continue; }
     try { docs.push({ url: s.url, title: s.title, text: await readUrlText(s.url, 2500) }); }
     catch (e) { console.error('research read', s.url, e.message); }
   }
@@ -904,8 +929,16 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   } else if (voiceMatch && hist.length) {
     hist[hist.length - 1].content = queryText;
   }
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE);
   const useSearchNow = forceSearch || shouldUseSearch(u.agent, queryText);
+  let searchCtx = '';
+  if (useSearchNow && TAVILY_KEY && (queryText || text)) {
+    try {
+      const hits = await tavilySearch(queryText || text, forceSearch ? 6 : 5);
+      searchCtx = searchContextBlock(hits);
+      console.log('search tavily', uid, hits.length, 'hits');
+    } catch (e) { console.error('search tavily fail', e.status || '', e.message); }
+  }
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx;
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
