@@ -416,16 +416,6 @@ app.get('/api/images/:id', wrap(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.end(r.rows[0].data);
 }));
-// TEMP self-test hook (guarded): proves the image pipeline works from the live instance.
-app.get('/img-selftest', async (req, res) => {
-  if (req.query.k !== 'k7f3q9x2m4') return res.sendStatus(404);
-  try {
-    const img = await makeImage('قطة', null);
-    return res.json({ ok: true, mime: img.mime, bytes: img.buf.length, url: img.url });
-  } catch (e) {
-    return res.status(500).json({ ok: false, status: e.status || 0, error: String(e.message).slice(0, 200) });
-  }
-});
 function shouldUseSearch(agent, text) {
   if (agent === 'researcher') return true;
   return /(?:النهارده|اليوم|سعر|اسعار|أسعار|دولار|ذهب|أخبار|اخبار|مباراة|ماتش|الطقس|توقعات|حاليا|حاليًا|2026|2025)/i.test(text || '');
