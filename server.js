@@ -359,8 +359,8 @@ async function edgeTtsMp3(text) {
   if (buf.length < 2000) throw new Error('tiny ' + buf.length);
   return buf;
 }
-// Gemini first (his key). Being slow is not a reason to change voice: wait for it.
-// Only a real error, or a hard ceiling, falls back to edge-tts, then gTTS.
+// ElevenLabs (Laura) first, then Gemini (his key) as the fallback. Being slow is not a
+// reason to change voice: wait for it. If both fail, the reply stays text only.
 const GEMINI_TTS_WAIT_MS = Number(process.env.GEMINI_TTS_WAIT_MS || 20000);
 const GEMINI_TTS_MAX_MS = Number(process.env.GEMINI_TTS_MAX_MS || 120000);
 function ttsTimeout(p, ms, label) {
@@ -394,14 +394,10 @@ async function voiceChain(text) {
   } finally {
     clearTimeout(slow);
   }
-  try {
-    const mp3 = await edgeTtsMp3(text);
-    return { buf: mp3, mime: 'audio/mpeg', engine: 'edge-salma' };
-  } catch (e2) {
-    console.error('tts edge fail', e2.message);
-  }
-  const mp3 = await gttsMp3(text);
-  return { buf: mp3, mime: 'audio/mpeg', engine: 'gtts' };
+  // He rejected the robotic voices out loud: no edge-Salma and no gTTS in the path.
+  // If neither ElevenLabs nor Gemini produced audio, the reply stays text only.
+  console.log('tts text-only: no good voice available, skipping the voice note');
+  throw new Error('TEXT_ONLY_NO_VOICE');
 }
 async function gttsMp3(text) {
   const t = String(text || '').replace(/[*_`#>]/g, '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 570);
