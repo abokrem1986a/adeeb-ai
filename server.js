@@ -41,6 +41,7 @@ async function initDb() {
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS last_image_id TEXT;
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS model TEXT;
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS pending TEXT;
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS last_image_prompt TEXT;
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS voice_reply BOOLEAN DEFAULT FALSE;
     ALTER TABLE wa_users ADD COLUMN IF NOT EXISTS model TEXT;
     CREATE TABLE IF NOT EXISTS tg_messages (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tg_msg_id BIGINT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
@@ -634,6 +635,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
       try {
         const img = await makeImage(text, null);
+        if (channel === 'tg') await pool.query('UPDATE tg_users SET last_image_id=$2, last_image_prompt=$3 WHERE chat_id=$1', [uid, img.id, text.slice(0, 800)]);
         await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', '[صورة مصممة]']);
         return await sendPhoto(uid, img.buf, img.mime, 'دي الصورة اللي طلبتها 🎨');
       } catch (e) {
@@ -641,6 +643,38 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         return send(uid, e.status === 429 ? 'الحد المسموح للصور خلص دلوقتي، جرب بعد شوية.' : 'تعذر تصميم الصورة دلوقتي، جرب تاني.');
       }
     }
+  }
+  if (u.pending === 'edit' && text && !mediaAtt) {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    const base = (u.last_image_prompt || '').trim();
+    if (!base && !u.last_image_id) return send(uid, 'مفيش صورة قبل كده أعدلها. اضغط «🎨 ارسم صورة» الأول.');
+    if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
+    const newPrompt = (base ? base + ' , ' : '') + text;
+    if (!sendPhoto) return send(uid, 'الصور مش متاحة هنا دلوقتي.');
+    try {
+      console.log(channel, 'img route', uid, 'edit');
+      const img = await makeImage(newPrompt, null);
+      if (channel === 'tg') await pool.query('UPDATE tg_users SET last_image_id=$2, last_image_prompt=$3 WHERE chat_id=$1', [uid, img.id, newPrompt.slice(0, 800)]);
+      await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', '[صورة معدلة]']);
+      return await sendPhoto(uid, img.buf, img.mime, 'عدلت الصورة على الوصف الجديد ✏️');
+    } catch (e) {
+      console.error(channel, 'img edit', e.status, e.message);
+      return send(uid, 'تعذر تعديل الصورة دلوقتي، جرب تاني.');
+    }
+  }
+  let pendingHint = '';
+  let forceSearch = false;
+  if (u.pending === 'analyze') {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    if (mediaAtt) pendingHint = 'حلل الملف أو الصورة دي بالتفصيل: العناصر الموجودة، أي نص فيها، وأي حاجة مهمة.';
+  }
+  if (u.pending === 'translate' && text) {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    pendingHint = 'ترجم النص ده (عربي للإنجليزي أو إنجليزي للعربي حسب لغته) من غير أي شرح زيادة.';
+  }
+  if (u.pending === 'search' && text) {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    forceSearch = true;
   }
   const normalizedNum = text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
   const n = parseInt(normalizedNum, 10);
@@ -669,7 +703,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     try {
       console.log(channel, 'img route', uid, editAtt ? 'edit' : 'draw');
       const img = await makeImage(editAtt ? text : dp, editAtt || null);
-      if (channel === 'tg') await pool.query('UPDATE tg_users SET last_image_id=$2 WHERE chat_id=$1', [uid, img.id]);
+      if (channel === 'tg') await pool.query('UPDATE tg_users SET last_image_id=$2, last_image_prompt=$3 WHERE chat_id=$1', [uid, img.id, (editAtt ? text : dp).slice(0, 800)]);
       await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', editAtt ? '[صورة معدلة]' : '[صورة مصممة]']);
       return await sendPhoto(uid, img.buf, img.mime, editAtt ? 'تم تعديل الصورة ✨\n(تقدر تكتب أي تعديل تاني مباشرة!)' : 'دي الصورة اللي طلبتها 🎨\n(تقدر تكتبلي أي تعديل عليها مباشرة!)');
     } catch (e) {
@@ -686,8 +720,8 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   } else if (voiceMatch && hist.length) {
     hist[hist.length - 1].content = queryText;
   }
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE);
-  const useSearchNow = shouldUseSearch(u.agent, queryText);
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE);
+  const useSearchNow = forceSearch || shouldUseSearch(u.agent, queryText);
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
@@ -769,9 +803,13 @@ async function tgApi(method, payload) {
 }
 const REPLY_KB = {
   keyboard: [
-    [{ text: '🤖 الموديلات' }, { text: '🎨 ارسم صورة' }],
+    [{ text: '🎨 ارسم صورة' }, { text: '✏️ عدّل صورة' }],
+    [{ text: '🖼 حلّل صورة' }, { text: '🔎 ابحث' }],
+    [{ text: '🌐 ترجم' }, { text: '🤖 الموديلات' }],
+    [{ text: '🧠 جيمناي برو' }, { text: '🎬 Flow' }],
+    [{ text: '🧑‍💻 المساعدين' }, { text: '📌 اللي فاكره' }],
     [{ text: '🔊 رد صوتي' }, { text: '🆕 محادثة جديدة' }],
-    [{ text: '🧑‍💻 المساعدين' }, { text: '❓ مساعدة' }],
+    [{ text: '❓ مساعدة' }],
   ],
   resize_keyboard: true,
   is_persistent: true,
@@ -891,6 +929,37 @@ app.post('/tg-webhook', (req, res) => {
       await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'image']);
       return tgSend(cidS, 'ابعت وصف الصورة اللي عايزها في رسالة، وأنا أرسمها وأبعتهالك.');
     }
+    if (said === '✏️ عدّل صورة') {
+      const row = (await pool.query('SELECT last_image_id, last_image_prompt FROM tg_users WHERE chat_id=$1', [cidS])).rows[0];
+      if (!row || (!row.last_image_id && !row.last_image_prompt)) return tgSend(cidS, 'مفيش صورة عملتها قبل كده. اضغط «🎨 ارسم صورة» الأول.');
+      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'edit']);
+      return tgSend(cidS, 'اكتب التعديل اللي عايزه على آخر صورة (مثال: خليها بالليل).');
+    }
+    if (said === '🖼 حلّل صورة') {
+      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'analyze']);
+      return tgSend(cidS, 'ابعت الصورة أو ملف PDF وأنا أقراه وأحلله بالتفصيل.');
+    }
+    if (said === '🔎 ابحث') {
+      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'search']);
+      return tgSend(cidS, 'اكتب اللي عايز تبحث عنه، وأنا أدور وأجيبلك النتيجة.');
+    }
+    if (said === '🌐 ترجم') {
+      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'translate']);
+      return tgSend(cidS, 'ابعت النص اللي عايز تترجمه (عربي ↔ إنجليزي).');
+    }
+    if (said === '🧠 جيمناي برو') {
+      await pool.query('UPDATE tg_users SET model=NULL WHERE chat_id=$1', [cidS]);
+      return tgSend(cidS, 'ردودي النصية بقت من Gemini بمفتاحك (الافتراضي)، وأي موديل تاني تختاره من «🤖 الموديلات» بيبقى احتياطي لما Gemini يزنق.\nملاحظة: اشتراك Gemini Pro بيعمل شغل جوه تطبيق Gemini على الويب، مش في الـ API، فمش بيرفع حدود البوت هنا.\nتجرب Gemini Pro بنفسك: https://gemini.google.com');
+    }
+    if (said === '🎬 Flow') {
+      return tgSend(cidS, 'Flow خدمة فيديو على الويب، ومش موصولة بالبوت لحد دلوقتي (مش هدّعي إن البوت بيعمل فيديو).\nتفتحها من هنا: https://labs.google/flow\nأول ما نوصلها هتشتغل من نفس الزرار.');
+    }
+    if (said === '📌 اللي فاكره') {
+      const row = (await pool.query('SELECT name, agent, model, voice_reply, last_image_id FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
+      const cnt = (await pool.query('SELECT count(*)::int AS n FROM tg_messages WHERE chat_id=$1', [cidS])).rows[0].n;
+      const last = (await pool.query("SELECT content FROM tg_messages WHERE chat_id=$1 AND role='user' ORDER BY id DESC LIMIT 3", [cidS])).rows.map(r => '• ' + String(r.content).slice(0, 60)).join('\n');
+      return tgSend(cidS, '📌 اللي محفوظ عنك في البوت:\nالاسم: ' + (row.name || 'مش معروف') + '\nالمساعد: ' + (AGENTS[row.agent] ? AGENTS[row.agent].name : 'العام') + '\nالموديل: ' + (row.model ? modelLabel(row.model) : 'Gemini ' + MODEL) + '\nالرد الصوتي: ' + (row.voice_reply ? 'مفتوح' : 'مقفول') + '\nرسايل المحادثة الحالية: ' + cnt + (row.last_image_id ? '\nفيه صورة محفوظة تقدر تعدلها' : '') + (last ? '\nآخر طلباتك:\n' + last : ''));
+    }
     if (said === '🔊 رد صوتي' || /^\/voice/i.test(said)) {
       const row = (await pool.query('INSERT INTO tg_users(chat_id) VALUES($1) ON CONFLICT (chat_id) DO UPDATE SET last_seen=now() RETURNING voice_reply', [cidS])).rows[0];
       const on = !(row && row.voice_reply);
@@ -905,7 +974,7 @@ app.post('/tg-webhook', (req, res) => {
       return tgSendMenu(cidS);
     }
     if (said === '❓ مساعدة' || /^(\/help|help|مساعدة)$/i.test(said)) {
-      return tgSend(cidS, 'أنا بوت ' + BRAND + '. اللي بعمله:\n• 🎨 ارسم صورة — ابعت الوصف وأنا أرسمها وأبعتهالك صورة.\n• 🔊 رد صوتي — تشغّل أو توقف إن ردي يوصلك صوت.\n• 🤖 الموديلات — تختار الموديل اللي يرد بيه.\n• 🆕 محادثة جديدة — نمسح اللي فات ونبدأ من الأول.\n• 🧑‍💻 المساعدين — تبدّل بين المساعد العام/الباحث/الكاتب/مساعد التطبيقات.\nوكمان: صورة + وصف لتعديلها، ملف PDF لتلخيصه، أو رسالة صوتية وأنا أسمعها وأرد عليها.');
+            return tgSend(cidS, 'أنا بوت ' + BRAND + '. الأزرار اللي تحت:\n• 🎨 ارسم صورة — ابعت الوصف وأنا أرسمها.\n• ✏️ عدّل صورة — تعديل على آخر صورة عملتها.\n• 🖼 حلّل صورة — ابعت صورة أو PDF وأنا أقراه وأحلله.\n• 🔎 ابحث — بحث في الويب.\n• 🌐 ترجم — عربي ↔ إنجليزي.\n• 🤖 الموديلات — تختار الموديل اللي يرد بيه.\n• 🧠 جيمناي برو — يرجّع الردود لموديل Gemini الأساسي.\n• 🎬 Flow — خدمة فيديو على الويب (مش موصولة بالبوت لسه).\n• 🧑‍💻 المساعدين — عام/باحث/كاتب/مساعد تطبيقات.\n• 📌 اللي فاكره — اللي البوت حافظه عنك.\n• 🔊 رد صوتي — تشغّل أو توقف الرد الصوتي.\n• 🆕 محادثة جديدة — نمسح اللي فات.\nوكمان: رسالة صوتية بترد عليها، وملف PDF بيتلخص.');
     }
     await botHandle({
       channel: 'tg',
