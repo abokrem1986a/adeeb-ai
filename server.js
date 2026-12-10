@@ -313,6 +313,7 @@ async function tgSendVoice(chatId, buf, mime, caption) {
   fd.append('chat_id', String(chatId));
   if (caption) fd.append('caption', caption);
   const isWav = /wav/.test(mime || '');
+  fd.append('reply_markup', JSON.stringify(MENU_BTN));
   fd.append('voice', new Blob([buf], { type: mime || 'audio/mpeg' }), isWav ? 'reply.wav' : 'reply.mp3');
   const r = await fetch('https://api.telegram.org/bot' + token + '/sendVoice', { method: 'POST', body: fd });
   const j = await r.json().catch(() => ({}));
@@ -850,6 +851,27 @@ async function tgApi(method, payload) {
   if (!r.ok) console.error('tg', method, r.status, await r.text().catch(() => ''));
   return r;
 }
+const MENU_BTN = { inline_keyboard: [[{ text: '☰ القائمة', callback_data: 'act:menu' }]] };
+const MENU_KB = {
+  inline_keyboard: [
+    [{ text: '🎨 ارسم صورة', callback_data: 'act:image' }, { text: '🖼 حلّل صورة', callback_data: 'act:analyze' }],
+    [{ text: '✏️ عدّل صورة', callback_data: 'act:edit' }, { text: '🔎 ابحث', callback_data: 'act:search' }],
+    [{ text: '🌐 ترجم', callback_data: 'act:translate' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
+    [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🎬 Flow', callback_data: 'act:flow' }],
+    [{ text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }, { text: '📌 اللي فاكره', callback_data: 'act:memory' }],
+    [{ text: '🔊 رد صوتي', callback_data: 'act:voice' }, { text: '🆕 محادثة جديدة', callback_data: 'act:new' }],
+    [{ text: '❓ مساعدة', callback_data: 'act:help' }],
+  ],
+};
+const KB_CLEARED = new Set();
+async function tgSendMenuInline(chatId) {
+  const cid = String(chatId);
+  if (!KB_CLEARED.has(cid)) {
+    KB_CLEARED.add(cid);
+    await tgApi('sendMessage', { chat_id: chatId, text: 'قفلت الكيبورد اللي تحت خالص. كل الأوامر بقت في الأزرار دي 👇', reply_markup: { remove_keyboard: true } });
+  }
+  await tgApi('sendMessage', { chat_id: chatId, text: 'القائمة — اضغط اللي تحبه:', reply_markup: MENU_KB });
+}
 const REPLY_KB = {
   keyboard: [
     [{ text: '🎨 ارسم صورة' }, { text: '🖼 حلّل صورة' }],
@@ -859,11 +881,16 @@ const REPLY_KB = {
   is_persistent: true,
 };
 async function tgSend(chatId, text, extra) {
+  const cid = String(chatId);
+  if (!KB_CLEARED.has(cid)) {
+    KB_CLEARED.add(cid);
+    try { await tgApi('sendMessage', { chat_id: chatId, text: 'شلت الكيبورد اللي تحت. كل حاجة بقت في زرار «☰ القائمة».', reply_markup: { remove_keyboard: true } }); } catch (e) { console.error('kb remove', e.message); }
+  }
   const chunks = [];
   for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
   for (let i = 0; i < chunks.length; i++) {
     const body = { chat_id: chatId, text: chunks[i] };
-    if (i === chunks.length - 1) Object.assign(body, extra || { reply_markup: REPLY_KB });
+    if (i === chunks.length - 1) Object.assign(body, extra || { reply_markup: MENU_BTN });
     await tgApi('sendMessage', body);
   }
 }
@@ -935,7 +962,7 @@ async function tgAction(cid, action) {
     const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
     return tgSendModelMenu(cid, row && row.model);
   }
-  if (action === 'more') return tgSendMore(cid);
+  if (action === 'more' || action === 'menu') return tgSendMenuInline(cid);
   if (action === 'image') { await tgSetPending(cid, 'image'); return tgSend(cid, 'ابعت وصف الصورة اللي عايزها في رسالة، وأنا أرسمها وأبعتلهالك.'); }
   if (action === 'edit') {
     const row = (await pool.query('SELECT last_image_id, last_image_prompt FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
@@ -986,7 +1013,7 @@ async function tgSendPhoto(chatId, buf, mime, caption) {
   fd.append('chat_id', String(chatId));
   if (caption) fd.append('caption', caption);
   fd.append('photo', new Blob([buf], { type: mime || 'image/png' }), 'image.png');
-  fd.append('reply_markup', JSON.stringify(REPLY_KB));
+  fd.append('reply_markup', JSON.stringify(MENU_BTN));
   const r = await fetch('https://api.telegram.org/bot' + token + '/sendPhoto', { method: 'POST', body: fd });
   if (!r.ok) console.error('tg sendPhoto', r.status, await r.text().catch(() => ''));
 }
@@ -1028,8 +1055,8 @@ app.post('/tg-webhook', (req, res) => {
       await dbReady;
       console.log('tg cb', cid, JSON.stringify(data).slice(0, 40));
       try { await tgApi('answerCallbackQuery', { callback_query_id: cb.id }); } catch (e) { console.error('tg cb answer', e.message); }
-      if (data === 'more' || data.startsWith('act:')) {
-        return tgAction(cid, data === 'more' ? 'more' : data.slice(4));
+      if (data === 'more' || data === 'menu' || data.startsWith('act:')) {
+        return tgAction(cid, data === 'more' ? 'menu' : data === 'menu' ? 'menu' : data.slice(4));
       }
       if (await flowHooks.callback(cid, data)) return;
       if (data === 'models') {
@@ -1096,7 +1123,7 @@ app.post('/tg-webhook', (req, res) => {
       rawText: m.text || m.caption || '',
       mediaAtt,
       send: tgSend,
-      sendMenu: tgSendMenu,
+      sendMenu: tgSendMenuInline,
       sendPhoto: tgSendPhoto,
       sendAudio: tgSendAudio,
       sendVoice: tgSendVoice,
