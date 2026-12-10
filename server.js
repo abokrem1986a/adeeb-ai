@@ -857,13 +857,26 @@ async function fetchLogged(url, max, extraHeaders) {
   return { status: r.status, ms: Date.now() - t0, at, kind, len: text.length, text: text.slice(0, max || 2500) };
 }
 async function readUrlText(url, max) {
-  const r = await fetchLogged('https://r.jina.ai/' + url, max);
-  if (r.kind === 'extract') {
-    const e = new Error('extract empty (' + r.len + ' chars)');
-    e.kind = 'extract'; e.ms = r.ms; e.at = r.at; e.status = r.status;
-    throw e;
+  let firstErr = null;
+  try {
+    const r = await fetchLogged('https://r.jina.ai/' + url, max);
+    if (r.kind !== 'extract') return r.text;
+    firstErr = new Error('reader extract empty (' + r.len + ' chars)');
+    firstErr.kind = 'extract'; firstErr.status = r.status;
+  } catch (e) { firstErr = e; }
+  try {
+    const d = await fetchLogged(url, 400000, { 'X-Return-Format': 'html', 'Accept': 'text/html,application/xhtml+xml,*/*' });
+    const txt = hrStrip(d.text).replace(/\s+/g, ' ').slice(0, max || 2500);
+    if (txt.length < 120) { const e = new Error('direct extract empty (' + txt.length + ' chars)'); e.kind = 'extract'; e.status = d.status; throw e; }
+    console.log('reader fallback ok', url, txt.length);
+    return txt;
+  } catch (e2) {
+    const err = new Error((firstErr && firstErr.message ? firstErr.message + ' | direct: ' : 'direct: ') + String((e2 && e2.message) || e2).slice(0, 60));
+    err.kind = (e2 && e2.kind) || (firstErr && firstErr.kind) || 'other';
+    err.status = (e2 && e2.status) || (firstErr && firstErr.status) || 0;
+    err.ms = e2 && e2.ms; err.at = e2 && e2.at;
+    throw err;
   }
-  return r.text;
 }
 async function deepResearch(topic) {
   let questions = [];
@@ -1203,6 +1216,7 @@ async function jobRun(id, opts) {
       return j;
     }
     const t0 = Date.now();
+    const stepSnap = statsSnap();
     try {
       if (st.failOnce && !att['_failed_' + st.name]) {
         att['_failed_' + st.name] = 1; j.attempts = att; await jobSave(j);
@@ -1211,7 +1225,8 @@ async function jobRun(id, opts) {
       const out = await jobStep(j, st.name);
       st.status = 'ok'; st.ms = Date.now() - t0; st.at = new Date().toISOString();
       st.hits = out.hits || []; st.note = out.note || ''; st.err = '';
-      (j.log = j.log || []).push({ step: st.name, attempt: (att[st.name] || 1), ok: true, ms: st.ms, n: (st.hits || []).length, at: st.at });
+      { const d = statsDelta(stepSnap); att._tavily = (att._tavily || 0) + d.tavily; att._gemini = (att._gemini || 0) + d.gemini; att._tin = (att._tin || 0) + d.tin; att._tout = (att._tout || 0) + d.tout; j.attempts = att; }
+      (j.log = j.log || []).push({ step: st.name, attempt: (att[st.name] || 1), ok: true, ms: st.ms, n: (st.hits || []).length, at: st.at, tavily: att._tavily, gemini: att._gemini });
     } catch (e) {
       st.err = String((e && e.message) || e).slice(0, 120); st.ms = Date.now() - t0; st.at = new Date().toISOString();
       att[st.name] = (att[st.name] || 0) + 1; j.attempts = att;
@@ -1240,7 +1255,6 @@ async function jobRun(id, opts) {
     await jobSave(j);
   }
   j.status = steps.some(s => s.status === 'error') ? 'partial' : 'done';
-  if (att._snap) { const d = statsDelta(att._snap); att._tavily = d.tavily; att._gemini = d.gemini; att._tin = d.tin; att._tout = d.tout; }
   j.attempts = att;
   await jobSave(j);
   console.log('job done', j.id, j.status);
