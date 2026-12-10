@@ -193,25 +193,50 @@ async function callOpenRouter(system, history, model) {
   return String(txt).trim();
 }
 // Text chat: Gemini first (his own key), OpenRouter as the fallback when Gemini is
-// rate-limited, errors, or refuses (safety block / empty answer). An explicit model
-// picked from the menu always wins and goes straight to OpenRouter.
+// rate-limited, errors, or refuses (safety block / empty answer / a refusal sentence).
+// An explicit model picked from the menu always wins and goes straight to OpenRouter.
+let geminiChatBlockedUntil = 0;
+const REFUSAL_RE = /(مش قادر|مش هقدر|لا أستطيع|لا يمكنني|ما ينفعش|ماينفعش|مش ممكن|اعتذر|أعتذر|مش هينفع|مش مسموح|I can't|I cannot|I'm unable|I am unable|I'm sorry, but|I won't|against my guidelines)/i;
+function looksLikeRefusal(t) {
+  const s = String(t || '').trim();
+  return s.length > 0 && s.length < 300 && REFUSAL_RE.test(s);
+}
 async function callChat(system, history, attach, useSearch, tag, modelOverride) {
   if (modelOverride && OPENROUTER_KEY) {
     const out = await callOpenRouter(system, history, modelOverride);
     console.log('chat provider: openrouter', modelOverride, tag || '');
     return out;
   }
-  try {
-    const out = await callGemini(system, history, attach, useSearch);
-    console.log('chat provider: gemini', MODEL, tag || '');
-    return out;
-  } catch (e) {
-    console.error('chat provider: gemini failed', e.status || '', e.message, tag || '');
-    if (!OPENROUTER_KEY || !OPENROUTER_MODEL) throw e;
-    const out = await callOpenRouter(system, history, OPENROUTER_MODEL);
-    console.log('chat provider: fallback openrouter', OPENROUTER_MODEL, tag || '');
-    return out;
+  const canFallback = Boolean(OPENROUTER_KEY && OPENROUTER_MODEL);
+  if (Date.now() > geminiChatBlockedUntil) {
+    try {
+      const out = await callGemini(system, history, attach, useSearch);
+      if (!looksLikeRefusal(out) || !canFallback) {
+        console.log('chat provider: gemini', MODEL, tag || '');
+        return out;
+      }
+      console.log('chat provider: gemini refused -> openrouter', tag || '');
+      try {
+        const alt = await callOpenRouter(system, history, OPENROUTER_MODEL);
+        console.log('chat provider: openrouter after refusal', OPENROUTER_MODEL, tag || '');
+        return alt;
+      } catch (e2) {
+        console.error('chat provider: openrouter failed', e2.status, e2.message, tag || '');
+        return out;
+      }
+    } catch (e) {
+      if (e.status === 429) geminiChatBlockedUntil = Date.now() + 90 * 1000;
+      console.error('chat provider: gemini failed', e.status || '', e.message, tag || '');
+      if (!canFallback) throw e;
+      const out = await callOpenRouter(system, history, OPENROUTER_MODEL);
+      console.log('chat provider: fallback openrouter', OPENROUTER_MODEL, tag || '');
+      return out;
+    }
   }
+  if (!canFallback) throw new Error('GEMINI_COOLDOWN');
+  const out = await callOpenRouter(system, history, OPENROUTER_MODEL);
+  console.log('chat provider: openrouter (gemini cooldown)', OPENROUTER_MODEL, tag || '');
+  return out;
 }
 function pcmToWav(pcm, rate, ch, bits) {
   const byteRate = rate * ch * bits / 8, blockAlign = ch * bits / 8;
@@ -417,38 +442,6 @@ app.get('/api/images/:id', wrap(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.end(r.rows[0].data);
 }));
-// TEMP diagnostics (guarded): which Gemini image models this key can actually use.
-app.get('/diag-gemini', async (req, res) => {
-  if (req.query.k !== 'k7f3q9x2m4') return res.sendStatus(404);
-  const key = process.env.GEMINI_API_KEY;
-  const out = { textModel: MODEL, imageModel: IMAGE_MODEL, keyPresent: Boolean(key), models: [], tests: [] };
-  try {
-    const lr = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=' + encodeURIComponent(key));
-    const lj = await lr.json().catch(() => ({}));
-    out.listStatus = lr.status;
-    if (!lj.models) { out.listError = ((lj.error && lj.error.message) || 'no models').slice(0, 200); return res.json(out); }
-    out.total = lj.models.length;
-    const img = lj.models.map(m => m.name.replace('models/', '')).filter(n => /image|imagen|banana/i.test(n));
-    out.models = img;
-    for (const n of img) {
-      const isImagen = /imagen/i.test(n);
-      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + n + (isImagen ? ':predict' : ':generateContent') + '?key=' + encodeURIComponent(key);
-      const body = isImagen
-        ? { instances: [{ prompt: 'a red circle' }], parameters: { sampleCount: 1 } }
-        : { contents: [{ role: 'user', parts: [{ text: 'a red circle' }] }], generationConfig: { maxOutputTokens: 32 } };
-      try {
-        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const j = await r.json().catch(() => ({}));
-        out.tests.push({ model: n, endpoint: isImagen ? 'predict' : 'generateContent', status: r.status, error: ((j.error && j.error.message) || '').slice(0, 200), candidates: (j.candidates || []).length, predictions: (j.predictions || []).length });
-      } catch (e) { out.tests.push({ model: n, status: 0, error: String(e.message).slice(0, 160) }); }
-    }
-    try {
-      const t = await callGemini('انت مساعد مختصر.', [{ role: 'user', content: 'قول كلمة واحدة' }], null, false);
-      out.textTest = { ok: true, chars: t.length, sample: String(t).slice(0, 40) };
-    } catch (e) { out.textTest = { ok: false, status: e.status || 0, error: String(e.message).slice(0, 160) }; }
-  } catch (e) { out.error = String(e.message).slice(0, 200); }
-  return res.json(out);
-});
 function shouldUseSearch(agent, text) {
   if (agent === 'researcher') return true;
   return /(?:النهارده|اليوم|سعر|اسعار|أسعار|دولار|ذهب|أخبار|اخبار|مباراة|ماتش|الطقس|توقعات|حاليا|حاليًا|2026|2025)/i.test(text || '');
