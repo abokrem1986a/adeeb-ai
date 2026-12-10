@@ -1950,6 +1950,7 @@ function apkEditHelp() {
     'كلمة: القديمة = الجديدة',
     '',
     'وللأيقونة: ابعت الصورة (PNG) ومعاها كلمة «الأيقونة».',
+    'ولتعديل الكود: اكتبه بالكلام العادي، زي «شيل الفحص» أو «خلي الرصيد يبدأ بـ 1000000». أنا أدور على المكان في smali، أعدله، أبني وأوقّع وأبعتلك الملف، وأوريك الفرق بالحرف.',
     'أنا هفك الملف، أنفّذ التعديل، أبنيه من جديد، أوقّعه، وأبعتهولك ملف جاهز للتركيب.',
     'ملاحظة: تعديل الكود نفسه (شيل فحص، تغيير منطق) محتاج smali/jadx — قوللي وأنا أطلّعلك الملف مفكوك وأوامر التعديل بالتفصيل.',
   ].join('\n');
@@ -2320,6 +2321,7 @@ async function handleApkEdit(cid, text, iconAtt) {
   const edits = apkParseEdits(text);
   if (iconAtt && iconAtt.mime && /png|jpe?g|webp/i.test(iconAtt.mime)) edits.icon = true;
   if (!edits.name && !edits.pkg && !edits.versionName && !edits.versionCode && !edits.stringFrom && !edits.icon) {
+    if (apkWantsCode(text)) return handleApkCode(cid, text, row, iconAtt);
     return tgSend(cid, 'مش فاهم التعديل. اكتبه بالشكل ده:\n' + apkEditHelp());
   }
   let labelRes = null;
@@ -2374,6 +2376,290 @@ async function handleApkEdit(cid, text, iconAtt) {
   lines.push('');
   lines.push('قبل التركيب: لازم تشيل النسخة القديمة من على الموبايل، لأن التوقيع بقى توقيع تاني (مفتاح أديب) فأندرويد هيرفض التحديث فوق القديم.');
   return tgSend(cid, lines.join('\n'));
+}
+
+// ===================== APK toolkit: smali code change =====================
+const SMALI_SKIP = /^(androidx|kotlin|kotlinx|com\/google|com\/squareup|okhttp3|okio|retrofit2|io\/reactivex|org\/jetbrains|org\/intellij|com\/facebook|org\/bouncycastle|org\/apache|com\/airbnb|dagger|javax|com\/bumptech)\//;
+const SMALI_HINTS = [
+  ['فحص', ['check', 'verify', 'valid', 'isValid', 'validate', 'canUse', 'allow', 'enabled']],
+  ['تحقق', ['verify', 'validate', 'check', 'isValid']],
+  ['رصيد', ['balance', 'credit', 'coins', 'wallet', 'amount', 'points', 'total']],
+  ['تريال', ['trial']],
+  ['تجريب', ['trial', 'demo', 'sample']],
+  ['اشتراك', ['subscri', 'premium', 'plan', 'purchase', 'billing', 'pro']],
+  ['اعلان', ['ads', 'admob', 'interstitial', 'banner', 'rewarded']],
+  ['اعلانات', ['ads', 'admob', 'interstitial', 'banner', 'rewarded']],
+  ['قفل', ['lock', 'locked', 'blocked', 'disable']],
+  ['تاريخ', ['expire', 'expiry', 'date', 'deadline']],
+  ['مفتاح', ['key', 'token', 'license', 'serial']],
+  ['تحديث', ['update', 'version']],
+  ['نسخة', ['version']],
+  ['وقت', ['time', 'timer', 'delay', 'timeout']],
+  ['عداد', ['count', 'counter', 'counter']],
+];
+const SMALI_GENERIC = ['trial', 'premium', 'license', 'balance', 'credit', 'expire', 'isValid', 'verify', 'check', 'limit', 'locked', 'subscri'];
+
+function apkWantsCode(text) {
+  const t = String(text || '').trim();
+  if (t.length < 6 || t.length > 400) return false;
+  if (/(شيل|احذف|امسح|الغ|ألغ|عطل|غير|غيّر|بدل|بدّل|خلي|خلى|خليها|خليه|خليهم|ظبط|اضبط|عدل|عدّل|حول|حولي|وقف|فعّل|فعل|زود|قلل|ارجع|return|اجعل)/.test(t)) return true;
+  return /(smali|boolean|return|if\s*\(|const|method|class|true|false)/i.test(t);
+}
+
+function smaliWalk(dir) {
+  const out = [];
+  const walk = (d, rel) => {
+    let list;
+    try { list = fsx.readdirSync(d); } catch (e) { return; }
+    for (const x of list) {
+      const abs = pathx.join(d, x);
+      const r = rel ? rel + '/' + x : x;
+      let st;
+      try { st = fsx.statSync(abs); } catch (e) { continue; }
+      if (st.isDirectory()) { if (SMALI_SKIP.test(r + '/')) continue; walk(abs, r); }
+      else if (/\.smali$/.test(x)) out.push({ abs, rel: r });
+      if (out.length > 24000) return;
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+function smaliWordsFor(request) {
+  const words = new Set();
+  const t = String(request || '');
+  for (const [ar, list] of SMALI_HINTS) if (t.indexOf(ar) >= 0) for (const w of list) words.add(w.toLowerCase());
+  const latin = t.match(/[A-Za-z][A-Za-z0-9_]{3,}/g) || [];
+  for (const w of latin.slice(0, 8)) words.add(w.toLowerCase());
+  if (!words.size) for (const w of SMALI_GENERIC) words.add(w);
+  return Array.from(words).slice(0, 16);
+}
+
+function apkSmaliCandidates(dir, request) {
+  const words = smaliWordsFor(request);
+  const files = smaliWalk(dir);
+  const scored = [];
+  const t0 = Date.now();
+  let scanned = 0, bytes = 0;
+  for (const f of files) {
+    if (scanned > 14000 || bytes > 80e6 || Date.now() - t0 > 90000) break;
+    let txt;
+    try { txt = fsx.readFileSync(f.abs, 'utf8'); } catch (e) { continue; }
+    scanned++;
+    bytes += txt.length;
+    if (txt.indexOf('const-string') < 0) continue;
+    const lines = txt.split('\n');
+    let score = 0;
+    const hits = [];
+    for (let i = 0; i < lines.length; i++) {
+      const L = lines[i];
+      if (L.indexOf('const-string') < 0) continue;
+      const low = L.toLowerCase();
+      for (const w of words) {
+        if (low.indexOf(w) >= 0) { score += 2; if (hits.length < 5) hits.push(i); break; }
+      }
+    }
+    if (score > 0) scored.push({ rel: f.rel, score, hits, lines });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 8);
+  for (const c of top) {
+    const parts = [];
+    const seen = new Set();
+    for (const h of c.hits) {
+      const a = Math.max(0, h - 7), b = Math.min(c.lines.length, h + 9);
+      const key = a + ':' + b;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parts.push(c.lines.slice(a, b).join('\n'));
+    }
+    c.snippet = parts.join('\n...\n');
+  }
+  return { words, cands: top, scanned, files: files.length, ms: Date.now() - t0 };
+}
+
+function apkJsonFrom(text) {
+  const s = String(text || '');
+  const i = s.indexOf('{');
+  if (i < 0) return null;
+  let d = 0;
+  for (let j = i; j < s.length; j++) {
+    if (s[j] === '{') d++;
+    else if (s[j] === '}') { d--; if (d === 0) { try { return JSON.parse(s.slice(i, j + 1)); } catch (e) { return null; } } }
+  }
+  return null;
+}
+
+async function apkPickChange(request, scan) {
+  const sys = 'أنت مساعد تعديل smali في تطبيق أندرويد. بتشوف مقاطع من ملفات smali وفيها كلمات ليها علاقة بطلب المستخدم. اختار تعديل واحد بس، صغير ومحدد، يحقق الطلب. ممنوع تخترع كود مش موجود. لو مش لاقي مكان واضح ومتأكد منه، ارجع need بدل تعديل. الرد JSON فقط من غير أي كلام قبله أو بعده.';
+  let ctx = '';
+  for (const c of scan.cands) ctx += '\n### FILE: ' + c.rel + '\n' + c.snippet + '\n';
+  const user = 'طلب المستخدم: ' + request + '\n\nمقاطع من الملفات:' + ctx + '\n\nرجّع JSON بالشكل ده بالحرف:\n{"file":"<نفس مسار FILE>","old":"<سطور من الملف زي ما هي بالحرف>","new":"<السطور بعد التعديل>","reason":"<سطر واحد>","confidence":"high|medium|low"}\nأو:\n{"need":"<اسم الكلاس أو الميثود اللي محتاجه من المستخدم>"}';
+  const out = await callChat(sys, [{ role: 'user', content: user }], null, false, 'apk-smali');
+  return apkJsonFrom(out);
+}
+
+function apkReplaceOnce(src, oldS, newS) {
+  const first = src.indexOf(oldS);
+  if (first >= 0 && src.indexOf(oldS, first + 1) < 0) {
+    return { text: src.slice(0, first) + newS + src.slice(first + oldS.length), mode: 'exact' };
+  }
+  const srcLines = src.split('\n');
+  const oldLines = oldS.split('\n').map(x => x.trim()).filter(x => x.length);
+  const newLines = newS.split('\n');
+  if (!oldLines.length) return null;
+  const norm = srcLines.map(x => x.trim());
+  let found = -1, count = 0;
+  for (let i = 0; i + oldLines.length <= norm.length; i++) {
+    let ok = true;
+    for (let k = 0; k < oldLines.length; k++) if (norm[i + k] !== oldLines[k]) { ok = false; break; }
+    if (ok) { count++; if (found < 0) found = i; }
+  }
+  if (found < 0 || count > 1) return null;
+  const indent = (srcLines[found].match(/^\s*/) || [''])[0];
+  const out = srcLines.slice(0, found).concat(newLines.map(l => (l.length ? indent + l.replace(/^\s+/, '') : l)), srcLines.slice(found + oldLines.length));
+  return { text: out.join('\n'), mode: 'lines' };
+}
+
+function apkApplyCode(dir, pick) {
+  const rel = String(pick.file || '').replace(/^\/+/, '');
+  const abs = pathx.join(dir, rel);
+  if (!abs.startsWith(dir) || !fsx.existsSync(abs)) return { error: 'الملف ' + rel + ' مش موجود في الملف المفكوك' };
+  const src = fsx.readFileSync(abs, 'utf8');
+  const res = apkReplaceOnce(src, String(pick.old || ''), String(pick.new || ''));
+  if (!res) return { error: 'الكود القديم مش موجود بالحرف مرة واحدة في ' + rel };
+  fsx.writeFileSync(abs, res.text);
+  fsx.writeFileSync(abs + '.orig', src);
+  const diff = [];
+  for (const l of String(pick.old || '').split('\n')) if (l.trim()) diff.push('- ' + l.trim());
+  for (const l of String(pick.new || '').split('\n')) if (l.trim()) diff.push('+ ' + l.trim());
+  return { ok: true, rel, abs, mode: res.mode, diff };
+}
+
+async function apkRebuildCode(job) {
+  const t0 = Date.now();
+  const steps = [];
+  const say = async (msg) => { steps.push({ at: Date.now() - t0, msg }); if (job.log) { try { await job.log(msg); } catch (e) { } } };
+  await apkEnsureTools(say);
+  const work = fsx.mkdtempSync(pathx.join(osx.tmpdir(), 'apkcode-'));
+  const src = pathx.join(work, 'app.apk');
+  fsx.writeFileSync(src, job.buf);
+  const dec = pathx.join(work, 'dec');
+  const t1 = Date.now();
+  const d = await apkRun(apkJavaBin(), ['-Xmx' + APK_JAVA_XMX, '-jar', apkApktoolJar(), 'd', '-f', src, '-o', dec], { cwd: work, timeout: 1500000 });
+  if (d.code !== 0 || !fsx.existsSync(pathx.join(dec, 'AndroidManifest.xml'))) throw new Error('فك الملف بالكامل فشل: ' + d.out.slice(-400));
+  await say('فك الملف بالكامل مع smali (' + Math.round((Date.now() - t1) / 1000) + ' ثانية)');
+  if (job.edits && (job.edits.name || job.edits.versionName || job.edits.versionCode || job.edits.stringFrom || job.edits.icon)) {
+    const ap = apkApplyEdits(dec, job.edits, job.iconBuf || null);
+    await say('تعديلات الموارد: ' + (ap.done.join('، ') || 'مفيش'));
+  }
+  const scan = apkSmaliCandidates(dec, job.request);
+  await say('دورت في ' + scan.scanned + ' ملف smali (' + scan.cands.length + ' مرشح)');
+  if (!scan.cands.length) {
+    try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+    return { ok: false, need: 'مش لاقي أي كلاس فيه كلام ليها علاقة بالطلب. اكتبلي اسم الكلاس أو الميثود، أو وصف أدق (زي اسم الشاشة أو الرسالة اللي بتظهر).' };
+  }
+  let pick;
+  try { pick = await apkPickChange(job.request, scan); } catch (e) { console.error('apk smali model', e.status || '', e.message); }
+  if (!pick) {
+    try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+    return { ok: false, need: 'الموديل ما رجّعش تعديل واضح. قوللي اسم الكلاس أو الميثود (أو الشاشة اللي فيها المشكلة) وأنا أروح له مباشرة.' };
+  }
+  if (pick.need) {
+    try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+    return { ok: false, need: String(pick.need).slice(0, 300) };
+  }
+  if (pick.confidence === 'low') {
+    try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+    return { ok: false, need: 'لاقيت مكان محتمل (' + String(pick.file) + ') بس مش متأكد كفاية. أكدلي إن ده المكان، أو قوللي اسم الكلاس.' };
+  }
+  const applied = apkApplyCode(dec, pick);
+  if (!applied.ok) {
+    try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+    return { ok: false, need: applied.error };
+  }
+  await say('التعديل اتطبق على ' + applied.rel);
+  const unsigned = pathx.join(work, 'unsigned.apk');
+  const t2 = Date.now();
+  const b = await apkRun(apkJavaBin(), ['-Xmx' + APK_JAVA_XMX, '-jar', apkApktoolJar(), 'b', dec, '-o', unsigned], { cwd: work, timeout: 1500000 });
+  if (b.code !== 0 || !fsx.existsSync(unsigned)) {
+    try { fsx.writeFileSync(applied.abs, fsx.readFileSync(applied.abs + '.orig', 'utf8')); } catch (e) { }
+    const tail = b.out.split('\n').filter(x => x.trim()).slice(-12).join('\n');
+    try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+    return { ok: false, need: 'البناء فشل بعد التعديل، فرجّعت الملف الأصلي ومش هبعتلك ملف مكسور. آخر اللوج:\n' + tail.slice(0, 900) };
+  }
+  await say('إعادة البناء (' + Math.round((Date.now() - t2) / 1000) + ' ثانية)');
+  const aligned = pathx.join(work, 'aligned.apk');
+  const z = await apkRun(apkToolBin('zipalign'), ['-f', '-p', '4', unsigned, aligned], { cwd: work, timeout: 300000 });
+  if (z.code !== 0) { try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { } throw new Error('zipalign فشل: ' + z.out.slice(-300)); }
+  const ks = await apkKeystore();
+  const ksPath = pathx.join(work, 'adeeb.p12');
+  fsx.writeFileSync(ksPath, ks.data);
+  fsx.writeFileSync(pathx.join(work, 'ks.pass'), ks.pass + '\n');
+  fsx.writeFileSync(pathx.join(work, 'key.pass'), ks.pass + '\n');
+  const signed = pathx.join(work, 'signed.apk');
+  const s = await apkRun(apkToolBin('apksigner'), ['sign', '--ks', ksPath, '--ks-key-alias', 'adeeb', '--ks-pass', 'file:' + pathx.join(work, 'ks.pass'), '--key-pass', 'file:' + pathx.join(work, 'key.pass'), '--out', signed, aligned], { cwd: work, timeout: 400000 });
+  if (s.code !== 0 || !fsx.existsSync(signed)) { try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { } throw new Error('التوقيع فشل: ' + s.out.slice(-400)); }
+  const v = await apkRun(apkToolBin('apksigner'), ['verify', '--print-certs', '-v', signed], { cwd: work, timeout: 200000 });
+  const verifyLines = v.out.split('\n').filter(x => /Verifies|scheme|Signer #1 certificate (DN|SHA-256)/.test(x)).slice(0, 6).join('\n');
+  if (v.code !== 0) { try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { } throw new Error('التحقق من التوقيع فشل: ' + v.out.slice(-300)); }
+  const outBuf = fsx.readFileSync(signed);
+  const buildLog = b.out.split('\n').filter(x => x.trim()).slice(-10).join('\n');
+  await say('التوقيع والتحقق تمام (' + Math.round((Date.now() - t0) / 1000) + ' ثانية إجمالي)');
+  try { fsx.rmSync(work, { recursive: true, force: true }); } catch (e) { }
+  return { ok: true, buf: outBuf, size: outBuf.length, diff: applied.diff, rel: applied.rel, reason: String(pick.reason || ''), mode: applied.mode, steps, verify: verifyLines, buildLog, ms: Date.now() - t0, scanned: scan.scanned };
+}
+
+async function handleApkCode(cid, text, row, iconAtt) {
+  if (!row || !row.apk_path || !fsx.existsSync(row.apk_path)) {
+    await pool.query("UPDATE tg_users SET pending=NULL WHERE chat_id=$1", [cid]);
+    return tgSend(cid, 'مفيش APK محفوظ عندي. اضغط «📎 ارفع APK» وابعت الملف تاني.');
+  }
+  const buf = fsx.readFileSync(row.apk_path);
+  console.log('tg apk code start', cid, text.slice(0, 80));
+  const said = [];
+  let lastSent = 0;
+  const log = async (msg) => {
+    said.push(msg);
+    const now = Date.now();
+    if (now - lastSent > 10000) { lastSent = now; try { await tgSend(cid, '⚙️ ' + msg); } catch (e) { } }
+  };
+  await tgSend(cid, '🧩 تعديل كود. بفك الملف بالكامل مع الـ smali وأدور على المكان. ده أبطأ من تعديل الاسم، على السيرفر المجاني ممكن ياخد من 3 لـ 10 دقايق.');
+  let out;
+  try {
+    out = await apkRebuildCode({ buf, request: text, log });
+  } catch (e) {
+    console.error('tg apk code fail', cid, e.message);
+    return tgSend(cid, 'تعديل الكود ما كمّلش: ' + String(e.message).slice(0, 400) + (said.length ? '\n\nالخطوات:\n' + said.join('\n') : ''));
+  }
+  if (!out.ok) {
+    console.log('tg apk code need', cid, String(out.need).slice(0, 120));
+    return tgSend(cid, '🛑 ' + out.need + '\n\nمفيش ملف اتبعت. الملف الأصلي عندي زي ما هو.');
+  }
+  const base = (row.apk_name || 'app.apk').replace(/\.apk$/i, '');
+  const fname = base + '-adeeb-code.apk';
+  try {
+    await tgSendDocument(cid, out.buf, fname, '✅ الملف بعد تعديل الكود — ' + (out.size / 1048576).toFixed(2) + ' ميجا');
+  } catch (e) {
+    return tgSend(cid, 'الملف اتبنى واتوقّع بس الإرسال فشل: ' + String(e.message).slice(0, 200));
+  }
+  console.log('tg apk code ok', cid, out.rel, 'ms=' + out.ms);
+  const L = [];
+  L.push('✅ التعديل اتنفذ في: ' + out.rel + (out.reason ? '\nالسبب: ' + out.reason : ''));
+  L.push('الفرق اللي اتطبق في smali:');
+  for (const d of out.diff.slice(0, 40)) L.push(d);
+  L.push('');
+  L.push('لوج البناء (آخر سطور):');
+  L.push(out.buildLog);
+  L.push('');
+  L.push('التوقيع:');
+  L.push(out.verify);
+  L.push('');
+  L.push('الخطوات:');
+  for (const s of out.steps) L.push('• ' + s.msg + ' (+' + (s.at / 1000).toFixed(0) + 'ث)');
+  L.push('');
+  L.push('شيل النسخة القديمة من الموبايل قبل التركيب (التوقيع بمفتاح أديب). لو عايز تعديل كود تاني، ابعته في رسالة لوحده.');
+  return tgSend(cid, L.join('\n'));
 }
 
 const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
@@ -2474,7 +2760,7 @@ app.post('/tg-webhook', (req, res) => {
       }
       if (pend === 'apk_edit' && said) {
         const eTry = apkParseEdits(said);
-        const hasEdit = eTry.name || eTry.pkg || eTry.versionName || eTry.versionCode || eTry.stringFrom || (eTry.icon && mediaAtt);
+        const hasEdit = eTry.name || eTry.pkg || eTry.versionName || eTry.versionCode || eTry.stringFrom || (eTry.icon && mediaAtt) || apkWantsCode(said);
         if (hasEdit) return handleApkEdit(cidS, said, mediaAtt).catch(apkFail('apk edit'));
         console.log('tg apk edit unparsed', cidS, said.slice(0, 50));
         return tgSend(cidS, 'مش لاقي تعديل في الكلام ده.\n' + apkEditHelp() + '\n\nولو عايز تسألني سؤال عادي، اضغط «💬 دردشة» الأول.');
