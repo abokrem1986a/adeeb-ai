@@ -476,6 +476,7 @@ async function tgSendModelMenu(chatId, cur) {
   }
   rows.push([{ text: '↩️ الموديل الأساسي', callback_data: 'mdl:default' }]);
   const now = cur ? modelLabel(cur) : (OPENROUTER_MODEL || MODEL);
+  console.log('model menu', chatId, list.length);
   await tgApi('sendMessage', {
     chat_id: chatId,
     text: '🤖 اختار الموديل اللي يرد بيه:\nالحالي: ' + now + '\n(كلهم مجانيين — ' + list.length + ' موديل)',
@@ -739,7 +740,8 @@ app.post('/tg-webhook', (req, res) => {
     const cid = String(cb.message.chat.id), data = cb.data || '';
     (async () => {
       await dbReady;
-      await tgApi('answerCallbackQuery', { callback_query_id: cb.id });
+      console.log('tg cb', cid, JSON.stringify(data).slice(0, 40));
+      try { await tgApi('answerCallbackQuery', { callback_query_id: cb.id }); } catch (e) { console.error('tg cb answer', e.message); }
       if (data === 'models') {
         const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
         return tgSendModelMenu(cid, row && row.model);
@@ -766,6 +768,8 @@ app.post('/tg-webhook', (req, res) => {
         await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]);
         return tgSend(cid, AGENTS[k].icon + ' ' + AGENTS[k].name + ' جاهز. اكتب طلبك.');
       }
+      console.log('tg cb unknown', cid, data);
+      return tgSend(cid, 'الزرار ده قديم. اضغط «الموديلات» من الكيبورد تحت أو ابعت /models.');
     })().catch(e => console.error('tg cb', e));
     return;
   }
