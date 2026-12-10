@@ -2286,15 +2286,23 @@ async function tgDownloadRaw(fileId, maxBytes) {
   return buf;
 }
 
+const APK_TG_BOT_MAX = 20 * 1024 * 1024;
+
+function apkTooBigMsg(size) {
+  return '❌ الملف ' + (size / 1048576).toFixed(1) + ' ميجا. تليجرام نفسه بيمنع أي بوت من تنزيل ملف أكبر من 20 ميجا — ده حد تليجرام، مش البوت.\nالحل: صغّر الملف (شيل مجلد lib لو مش محتاجه، أو استخدم نسخة universal أصغر)، أو ابعتلي لينك مباشر للـ APK وأنا أنزّله بنفسي.';
+}
+
 async function handleApkUpload(cid, doc) {
   const name = (doc && doc.file_name) || 'app.apk';
   const size = (doc && doc.file_size) || 0;
+  if (size > APK_TG_BOT_MAX) { console.log('tg apk too big', cid, size); return tgSend(cid, apkTooBigMsg(size)); }
   await tgSend(cid, '📎 وصلني ' + name + ' (' + (size / 1048576).toFixed(1) + ' ميجا). بفككه وأحلله…');
   let buf;
   try {
     buf = await tgDownloadRaw(doc.file_id, APK_MAX_BYTES);
   } catch (e) {
-    if (/^SIZE/.test(e.message)) return tgSend(cid, 'الملف أكبر من ' + Math.round(APK_MAX_BYTES / 1048576) + ' ميجا، وتليجرام نفسه مابيديش البوت ملفات أكبر من 20 ميجا. هاتلي لينك مباشر للـ APK أو نسخة أصغر.');
+    if (/^SIZE/.test(e.message)) return tgSend(cid, apkTooBigMsg(e.size || size || APK_TG_BOT_MAX + 1));
+    if (/too big|too large|file is too big/i.test(String(e.message))) { console.log('tg apk getfile too big', cid); return tgSend(cid, apkTooBigMsg(size || APK_TG_BOT_MAX + 1)); }
     return tgSend(cid, 'مقدرتش أنزّل الملف من تليجرام: ' + String(e.message).slice(0, 140));
   }
   fsx.mkdirSync(APK_TMP, { recursive: true });
@@ -2734,8 +2742,8 @@ app.post('/tg-webhook', (req, res) => {
     const actEarly = TG_ACTIONS[said] || tgMatchAction(said);
     if (actEarly) return tgAction(cidS, actEarly);
     {
-      const st = (await pool.query('SELECT pending FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
-      const pend = st.pending || '';
+      const st = (await pool.query('SELECT pending, apk_path FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
+      let pend = st.pending || '';
       const apkFail = (tag) => (e) => { console.error(tag, cidS, e.message); return tgSend(cidS, 'حصلت مشكلة: ' + String(e.message).slice(0, 200)); };
       if (apkDoc) {
         console.log('tg apk doc route', cidS, apkDoc.file_name || '', apkDoc.file_size || 0, apkDoc.mime_type || '');
@@ -2754,16 +2762,23 @@ app.post('/tg-webhook', (req, res) => {
         console.log('tg apk intent', cidS, said.slice(0, 50));
         return tgAction(cidS, 'apk');
       }
-      if (pend === 'apk' && said) {
-        console.log('tg apk wait-file nudge', cidS, said.slice(0, 50));
-        return tgSend(cidS, '📎 أنا مستني الملف نفسه، مش كلام عنه.\nفي تليجرام: علامة المشبك 📎 تحت خالص → File (مش Photo) → اختار ملف الـ APK.\nمش هينفع أعدّل تطبيق على جهازك من غير ما الملف يوصلني هنا.');
-      }
       if (pend === 'apk_edit' && said) {
         const eTry = apkParseEdits(said);
         const hasEdit = eTry.name || eTry.pkg || eTry.versionName || eTry.versionCode || eTry.stringFrom || (eTry.icon && mediaAtt) || apkWantsCode(said);
         if (hasEdit) return handleApkEdit(cidS, said, mediaAtt).catch(apkFail('apk edit'));
-        console.log('tg apk edit unparsed', cidS, said.slice(0, 50));
-        return tgSend(cidS, 'مش لاقي تعديل في الكلام ده.\n' + apkEditHelp() + '\n\nولو عايز تسألني سؤال عادي، اضغط «💬 دردشة» الأول.');
+        await pool.query('UPDATE tg_users SET pending=NULL WHERE chat_id=$1', [cidS]);
+        console.log('tg apk edit exit-to-chat', cidS, said.slice(0, 50));
+        pend = '';
+      }
+      if (pend === 'apk' && said) {
+        await pool.query('UPDATE tg_users SET pending=NULL WHERE chat_id=$1', [cidS]);
+        console.log('tg apk upload exit-to-chat', cidS, said.slice(0, 50));
+        pend = '';
+      }
+      if (!pend && said && st.apk_path) {
+        const eTry2 = apkParseEdits(said);
+        const explicit = eTry2.name || eTry2.pkg || eTry2.versionName || eTry2.versionCode || eTry2.stringFrom;
+        if (explicit) { console.log('tg apk edit by spec', cidS, said.slice(0, 50)); return handleApkEdit(cidS, said, mediaAtt).catch(apkFail('apk edit')); }
       }
     }
     if (await flowHooks.message(cidS, said)) return;
