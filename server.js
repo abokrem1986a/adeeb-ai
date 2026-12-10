@@ -909,13 +909,25 @@ async function researchCollect(topic, queries, note) {
     if (note && seen.size) { try { await note('جمعت ' + seen.size + ' مصدر لحد دلوقتي…'); } catch (e) {} }
   }
   const OFFICIAL = ['google.com','googleblog.com','sheerid.com','wikipedia.org'];
+  const COMMUNITY_PATH = /(?:^|\/)(?:thread|threads|community|communities|forum|forums|discussion|discussions|t|groups|profile|u|answers)(?:\/|$)|community\.google|\/community\b/i;
   const score = (u) => {
-    try { const h = new URL(u).hostname.replace(/^www\./,''); if (/facebook\.com|pinterest\.|quora\.|tiktok\./.test(h)) return -1; if (OFFICIAL.some(d=>h===d||h.endsWith('.'+d))) return 2; if (/\.(edu|gov|ac\.[a-z]{2})$/.test(h)) return 1; return 0; } catch (e) { return 0; }
+    try {
+      const U = new URL(u); const h = U.hostname.replace(/^www\./,''); const p = U.pathname + U.search;
+      if (/facebook\.com|pinterest\.|quora\.|tiktok\.|reddit\.com|medium\.com/.test(h)) return -1;
+      if (OFFICIAL.some(d=>h===d||h.endsWith('.'+d))) {
+        if (/googleblog\.com$/.test(h)) return 3;
+        if (COMMUNITY_PATH.test(p)) return 2;
+        return 3;
+      }
+      if (/\.(edu|gov|ac\.[a-z]{2})$/.test(h)) return 1;
+      return 0;
+    } catch (e) { return 0; }
   };
   const all = [...seen.values()].map(x => Object.assign({}, x, { score: score(x.url) })).filter(x => x.score >= 0);
   all.sort((a,b)=> b.score - a.score || a.n - b.n);
   const sources = all.slice(0, 12);
-  const officialCount = sources.filter(x=>x.score===2).length;
+  const officialCount = sources.filter(x=>x.score===3).length;
+  const communityCount = sources.filter(x=>x.score===2).length;
   let corpus = '';
   for (const s of sources) {
     let text = s.text && s.text.length > 400 ? s.text : '';
@@ -927,7 +939,7 @@ async function researchCollect(topic, queries, note) {
     corpus += '\n[' + s.n + '] ' + s.title + ' — ' + s.url + '\n' + String(text).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
     if (corpus.length > 26000) break;
   }
-  return { sources, corpus, trace, officialCount };
+  return { sources, corpus, trace, officialCount, communityCount };
 }
 async function deepResearchV2(topic, opts) {
   const o = opts || {};
@@ -937,14 +949,14 @@ async function deepResearchV2(topic, opts) {
   const plan = await researchPlan(topic);
   const queries = plan.queries, sections = plan.sections;
   console.log('research queries', queries.length, 'sections', sections.length);
-  const { sources, corpus, trace, officialCount } = await researchCollect(topic, queries, note);
+  const { sources, corpus, trace, officialCount, communityCount } = await researchCollect(topic, queries, note);
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   if (!corpus) throw new Error('لقيت مصادر بس مقدرتش اقرا محتواها');
   const accessed = researchDay();
   const head = '🧠 تقرير بحث: ' + String(topic).replace(/\s+/g, ' ').slice(0, 90) + '\n\n' +
-    'المصادر اللي اتقرأت: ' + sources.length + ' (منها ' + officialCount + ' مصدر رسمي) — تاريخ الوصول: ' + accessed + '\n' +
-    'كل معلومة جنبها [رقم المصدر]. التصنيف: مؤكد من Google رسميًا / مؤكد من SheerID رسميًا / تجربة مستخدم منشورة / استنتاج تقني / غير مثبت.\n';
-  const sys = 'انت باحث دقيق بيكتب بالعربي الفصيح البسيط. التزم حرفيًا بالآتي: (1) كل معلومة جنبها رقم مصدرها بين قوسين مربعة زي [3] من المصادر المرفقة فقط. (2) ما تخترعش أي معلومة أو جامعة أو حالة أو رقم مش موجود في المصادر. (3) اللي مش موجود في المصادر اكتبه صريح: «غير مثبت». (4) ممنوع أي بيانات شخصية لطلاب حقيقيين. (5) الجداول نصية بسيطة مفصولة بـ | لأن تيليجرام مش بيعرض جداول. (6) متكتبش مقدمة عامة ولا خاتمة عامة، اكتب محتوى القسم بس. (7) ممنوع أي وسيلة تواصل خاصة أو بيانات شخصية غير منشورة للعامة. (8) خانة «مؤكد من Google رسميًا» مسموحة فقط لو المصدر من نطاق google.com أو googleblog.com، وخانة «مؤكد من SheerID رسميًا» فقط لو المصدر من sheerid.com؛ ولو المصدر مدونة أو موقع تالت اكتب «مصدر ثالث غير رسمي» جنب المعلومة. (9) لو مفيش مصدر رسمي للمعلومة قولها صريح: «مفيش مصدر رسمي متاح».';
+    'المصادر اللي اتقرأت: ' + sources.length + ' — صفحات رسمية (توثيق/عرض/شروط): ' + officialCount + ' — منتديات مستخدمين على نطاق رسمي: ' + communityCount + ' — تاريخ الوصول: ' + accessed + '\n' +
+    'كل معلومة جنبها [رقم المصدر]. التصنيف: مؤكد من Google رسميًا / مؤكد من SheerID رسميًا / تجربة مستخدم منشورة / استنتاج تقني / غير مثبت. ملحوظة: أي موضوع في منتدى مستخدمين — ولو على نطاق رسمي — بيتعامل كتجربة مستخدم، مش كبيان رسمي.\n';
+  const sys = 'انت باحث دقيق بيكتب بالعربي الفصيح البسيط. التزم حرفيًا بالآتي: (1) كل معلومة جنبها رقم مصدرها بين قوسين مربعة زي [3] من المصادر المرفقة فقط. (2) ما تخترعش أي معلومة أو جامعة أو حالة أو رقم مش موجود في المصادر. (3) اللي مش موجود في المصادر اكتبه صريح: «غير مثبت». (4) ممنوع أي بيانات شخصية لطلاب حقيقيين. (5) الجداول نصية بسيطة مفصولة بـ | لأن تيليجرام مش بيعرض جداول. (6) متكتبش مقدمة عامة ولا خاتمة عامة، اكتب محتوى القسم بس. (7) ممنوع أي وسيلة تواصل خاصة أو بيانات شخصية غير منشورة للعامة. (8) خانة «مؤكد من Google رسميًا» مسموحة فقط لو المصدر صفحة توثيق أو عرض أو شروط على نطاق google.com أو googleblog.com، وخانة «مؤكد من SheerID رسميًا» فقط لو المصدر من sheerid.com؛ وممنوع تنسب كلام رسمي لـ Google من موضوع في منتدى مستخدمين حتى لو على نطاق رسمي — المنتدى يتكتب «تجربة مستخدم منشورة» بس؛ ولو المصدر مدونة أو موقع تالت اكتب «مصدر ثالث غير رسمي» جنب المعلومة. (9) لو مفيش مصدر رسمي للمعلومة قولها صريح: «مفيش مصدر رسمي متاح».';
   const parts = [];
   for (const sec of sections) {
     try {
@@ -958,7 +970,8 @@ async function deepResearchV2(topic, opts) {
     }
     if (note) { try { await note('خلصت ' + parts.length + ' من ' + sections.length + ' أقسام…'); } catch (e) {} }
   }
-  const srcLines = sources.map(s => '[' + s.n + '] ' + s.title + '\n' + s.url + ' (تاريخ الوصول: ' + accessed + ' — فتحت الصفحة: ' + (s.opened ? 'نعم، ' + s.chars + ' حرف' : 'لأ' + (s.err ? ' (' + s.err + ')' : '')) + ')').join('\n');
+  const kindLabel = (sc) => sc === 3 ? 'صفحة رسمية' : sc === 2 ? 'منتدى مستخدمين على نطاق رسمي (مش بيان رسمي)' : sc === 1 ? 'موقع جامعي/حكومي' : 'موقع تالت';
+  const srcLines = sources.map(s => '[' + s.n + '] ' + s.title + '\n' + s.url + ' (' + kindLabel(s.score) + ' — تاريخ الوصول: ' + accessed + ' — فتحت الصفحة: ' + (s.opened ? 'نعم، ' + s.chars + ' حرف' : 'لأ' + (s.err ? ' (' + s.err + ')' : '')) + ')').join('\n');
   const openedCount = sources.filter(s => s.opened && s.chars > 0).length;
   const runLog = '━━━━━━━━━━\nسجل التشغيل (شفافية)\n' +
     'الاستعلامات: ' + trace.length + ' — المحرك: Tavily للبحث + قارئ صفحات للنص الكامل\n' +
