@@ -2416,23 +2416,82 @@ function apkRefuseCode(cid, reason) {
 const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
 // Fixed, read-only public domain lookup commands. No model or command interpreter.
 const lookupNet = require('node:net');
-const DNS_LOOKUP_TYPES = Object.freeze({A:1, AAAA:28});
+const lookupUrl = require('node:url');
+const DNS_LOOKUP_TYPES = Object.freeze({A:1, AAAA:28, MX:15, NS:2, TXT:16, CNAME:5, SOA:6, CAA:257, SRV:33, PTR:12});
+const DNS_LOOKUP_NAMES = Object.freeze(Object.keys(DNS_LOOKUP_TYPES));
 const RDAP_LOOKUP = Object.freeze({com:'https://rdap.verisign.com/com/v1/domain/',net:'https://rdap.verisign.com/net/v1/domain/'});
+const RDAP_BOOTSTRAP_URL = 'https://data.iana.org/rdap/dns.json';
 const lookupPrivate = new lookupNet.BlockList();
 for (const [prefix,bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',3]]) lookupPrivate.addSubnet(prefix,bits,'ipv4');
 for (const [prefix,bits] of [['2001::',23],['2001:db8::',32],['2002::',16],['3fff::',20]]) lookupPrivate.addSubnet(prefix,bits,'ipv6');
 const lookupGlobalV6 = new lookupNet.BlockList();
 lookupGlobalV6.addSubnet('2000::',3,'ipv6');
 const publicLookupIp = (s,n) => typeof s==='string' && lookupNet.isIP(s)===n && (n===4 ? !lookupPrivate.check(s,'ipv4') : lookupGlobalV6.check(s,'ipv6') && !lookupPrivate.check(s,'ipv6'));
+// Hostname check by IDNA/punycode conversion and DNS label rules, with no fixed list of TLDs.
+// Accepts any real extension (eg, sa, uk, de, fr), multi-level names (com.eg, edu.eg, co.uk),
+// classic and modern gTLDs (com, org, info, xyz, ai, io, app, dev) and IDN names in any script.
+// Rejects URLs, paths, ports, credentials, spaces, IP literals and malformed labels.
+function normalizeLookupDomain(raw, allowServiceLabels) {
+  const s=String(raw||'').trim();
+  if (!s || s.length>253) return null;
+  if (/[\s\/\\:@?#%]/.test(s) || /[\u0000-\u001f\u007f]/.test(s)) return null;
+  if (lookupNet.isIP(s)) return null;
+  const ascii=lookupUrl.domainToASCII(s);
+  if (!ascii || ascii.length>253) return null;
+  const labels=ascii.toLowerCase().split('.');
+  if (labels.length<2) return null;
+  for (const lab of labels) {
+    if (!lab || lab.length>63) return null;
+    if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(lab)) continue;
+    if (allowServiceLabels && /^_[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(lab)) continue;
+    return null;
+  }
+  if (!/[a-z]/.test(labels[labels.length-1])) return null;
+  if (allowServiceLabels && !labels[0].startsWith('_')) return null;
+  return labels.join('.');
+}
+// PTR takes an address, which becomes the matching .arpa name, or an .arpa name itself.
+function ptrArpaName(s) {
+  const ip=lookupNet.isIP(String(s||''));
+  if (ip===4) return s.split('.').reverse().join('.')+'.in-addr.arpa';
+  if (ip!==6) return null;
+  let addr=String(s).toLowerCase();
+  const zone=addr.indexOf('%');
+  if (zone>=0) addr=addr.slice(0,zone);
+  const halves=addr.split('::');
+  if (halves.length>2) return null;
+  const left=halves[0]?halves[0].split(':'):[];
+  const right=halves.length===2&&halves[1]?halves[1].split(':'):[];
+  const missing=8-(left.length+right.length);
+  if (halves.length===1 ? left.length!==8 : missing<1) return null;
+  const groups=halves.length===1?left:[...left,...Array(missing).fill('0'),...right];
+  if (groups.length!==8 || groups.some(g=>!/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map(g=>g.padStart(4,'0')).join('').split('').reverse().join('.')+'.ip6.arpa';
+}
+function cleanLookupText(s) {
+  const v=String(s==null?'':s).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim();
+  return v ? v.slice(0,180) : '';
+}
 function parsePublicLookup(text) {
   const v=String(text||'').trim();
   if (!/^\/(dns|rdap|lookuplog)(?:\s|$)/i.test(v)) return null;
-  const m=/^\/(dns|rdap|lookuplog)(?: +([a-z0-9-]{1,63}\.(?:com|net))(?: +(A|AAAA))?)?$/i.exec(v);
+  const m=/^\/(dns|rdap|lookuplog)(?: +(\S{1,253})(?: +([a-z]+))?)?$/i.exec(v);
   if (!m) return {bad:true};
-  const op=m[1].toLowerCase(), domain=m[2]?.toLowerCase(), type=m[3]?.toUpperCase();
-  if (op==='lookuplog') return domain ? {bad:true} : {op};
-  if (!domain || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:com|net)$/.test(domain) || /^(?:xn--|\d+\.)/.test(domain) || (op==='rdap' && type)) return {bad:true};
-  return {op,domain,type:op==='dns' ? (type||'A') : null};
+  const op=m[1].toLowerCase(), raw=m[2], type=m[3]?m[3].toUpperCase():null;
+  if (op==='lookuplog') return (raw||type) ? {bad:true} : {op};
+  if (!raw) return {bad:true};
+  if (type && !DNS_LOOKUP_NAMES.includes(type)) return {bad:true};
+  if (op==='rdap') {
+    if (type) return {bad:true};
+    const domain=normalizeLookupDomain(raw);
+    return domain ? {op,domain,type:null} : {bad:true};
+  }
+  const want=type||'A';
+  let domain;
+  if (want==='PTR') domain=ptrArpaName(raw)||normalizeLookupDomain(raw);
+  else domain=normalizeLookupDomain(raw,want==='SRV');
+  if (!domain) return {bad:true};
+  return {op,domain,type:want};
 }
 function publicLookupError(code) { return Object.assign(new Error(code),{lookupCode:code}); }
 async function publicLookupBody(url, fetchImpl) {
@@ -2447,33 +2506,99 @@ async function publicLookupBody(url, fetchImpl) {
   try { return {status:res.status,data:JSON.parse(Buffer.concat(parts,length).toString('utf8'))}; }
   catch { throw publicLookupError('invalid JSON'); }
 }
+let rdapBootMap=null, rdapBootAt=0;
+async function rdapBaseFor(tld, fetchImpl) {
+  if (RDAP_LOOKUP[tld]) return RDAP_LOOKUP[tld];
+  const now=Date.now();
+  if (!rdapBootMap || now-rdapBootAt>21600000) {
+    const {status,data}=await publicLookupBody(RDAP_BOOTSTRAP_URL,fetchImpl);
+    if (status!==200 || !data || !Array.isArray(data.services)) throw publicLookupError('RDAP bootstrap unavailable');
+    const map=new Map();
+    for (const svc of data.services) {
+      if (!Array.isArray(svc) || svc.length!==2 || !Array.isArray(svc[0]) || !Array.isArray(svc[1])) continue;
+      const base=svc[1].find(u=>typeof u==='string' && u.startsWith('https://'));
+      if (!base) continue;
+      const b=base.endsWith('/') ? base : base+'/';
+      for (const t of svc[0]) if (typeof t==='string') map.set(t.toLowerCase(),b);
+    }
+    rdapBootMap=map; rdapBootAt=now;
+  }
+  return rdapBootMap.get(tld) || null;
+}
 async function runPublicLookup(op, domain, type, fetchImpl=fetch) {
   const parsed=parsePublicLookup('/'+op+' '+domain+(type?' '+type:''));
   if (!parsed || parsed.bad || !['dns','rdap'].includes(parsed.op)) throw publicLookupError('invalid lookup');
   ({op,domain,type}=parsed);
-  const source=op==='dns' ? 'https://dns.google/resolve?'+new URLSearchParams({name:domain,type}) : RDAP_LOOKUP[domain.split('.').pop()]+domain;
   const start=Date.now();
-  const e={op,domain,type,source,time:new Date(start).toISOString(),ms:0,status:'failure',detail:'',records:[],redactions:0,filtered:0};
-  try {
-    const {status,data:d}=await publicLookupBody(source,fetchImpl);
+  const e={op,domain,type,source:'',time:new Date(start).toISOString(),ms:0,status:'failure',detail:'',records:[],redactions:0,filtered:0};
+  let urls;
+  if (op==='dns') urls=['https://dns.google/resolve?'+new URLSearchParams({name:domain,type})];
+  else {
+    const tld=domain.split('.').pop();
+    let base=null;
+    try { base=await rdapBaseFor(tld,fetchImpl); } catch { base=null; }
+    if (!base) {
+      e.source='IANA RDAP bootstrap';
+      e.detail='مفيش خدمة RDAP مسجّلة للامتداد .'+lookupUrl.domainToUnicode(tld);
+      e.ms=Date.now()-start;
+      return e;
+    }
+    urls=[base+domain];
+    if (!/\/domain\/$/.test(base)) urls.push(base+'domain/'+domain);
+  }
+  for (let ui=0; ui<urls.length; ui++) {
+    e.source=urls[ui];
+    let status=0, d=null;
+    try { ({status,data:d}=await publicLookupBody(urls[ui],fetchImpl)); }
+    catch (err) { e.detail=err.lookupCode || (err.name==='TimeoutError'||err.name==='AbortError'?'request timed out':'network or read error'); break; }
     e.http=status;
-    if (op==='rdap' && status===404) { e.status='empty'; e.detail='HTTP 404: no domain record'; }
-    else if (status!==200) { e.detail='HTTP '+status; }
-    else if (op==='dns') {
-      if (!d || !Number.isInteger(d.Status) || d.TC===true || d.Answer!=null&&!Array.isArray(d.Answer)) throw publicLookupError('invalid or truncated DNS response');
-      e.detail='DNS RCODE '+d.Status;
-      if (d.Status===3) e.status='empty';
-      else if (d.Status===0) {
+    if (op==='rdap' && status===404) {
+      if (ui+1<urls.length) continue;
+      e.status='empty'; e.detail='HTTP 404: no domain record'; break;
+    }
+    if (status!==200) { e.detail='HTTP '+status; break; }
+    try {
+      if (op==='dns') {
+        if (!d || !Number.isInteger(d.Status) || d.TC===true || d.Answer!=null&&!Array.isArray(d.Answer)) throw publicLookupError('invalid or truncated DNS response');
+        e.detail='DNS RCODE '+d.Status;
+        if (d.Status===3) { e.status='empty'; break; }
+        if (d.Status!==0) break;
         const answer=d.Answer||[];
         for (const a of answer) {
           if (typeof a?.name!=='string' || a.name.toLowerCase().replace(/\.$/,'')!==domain || a.type!==DNS_LOOKUP_TYPES[type]) { e.filtered++; continue; }
-          if (!publicLookupIp(a.data,type==='A'?4:6)) { e.redactions++; continue; }
           if (!Number.isSafeInteger(a.TTL)||a.TTL<0||a.TTL>2147483647||e.records.length>=24) { e.filtered++; continue; }
-          e.records.push({type,address:a.data,ttl:a.TTL});
+          const data=typeof a.data==='string'?a.data:'';
+          const host=data.trim().toLowerCase().replace(/\.$/,'');
+          if (type==='A'||type==='AAAA') {
+            if (!publicLookupIp(data,type==='A'?4:6)) { e.redactions++; continue; }
+            e.records.push({type,address:data,ttl:a.TTL});
+          } else if (type==='NS'||type==='CNAME'||type==='PTR') {
+            const target=normalizeLookupDomain(host);
+            if (!target) { e.filtered++; continue; }
+            e.records.push({type,target,ttl:a.TTL});
+          } else if (type==='MX') {
+            const mm=/^(\d{1,5})\s+(\S+)$/.exec(data.trim());
+            const pref=mm?Number(mm[1]):-1;
+            if (!mm || pref<0 || pref>65535) { e.filtered++; continue; }
+            const raw=mm[2].toLowerCase().replace(/\.$/,'');
+            if (raw==='') { e.records.push({type,pref,nullMx:true,ttl:a.TTL}); continue; }
+            const target=normalizeLookupDomain(raw);
+            if (!target) { e.filtered++; continue; }
+            e.records.push({type,target,pref,ttl:a.TTL});
+          } else if (type==='SRV') {
+            const mm=/^(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s+(\S+)$/.exec(data.trim());
+            const target=mm?normalizeLookupDomain(mm[4].toLowerCase().replace(/\.$/,'')):null;
+            if (!target || Number(mm[1])>65535 || Number(mm[2])>65535 || Number(mm[3])>65535) { e.filtered++; continue; }
+            e.records.push({type,target,prio:Number(mm[1]),weight:Number(mm[2]),port:Number(mm[3]),ttl:a.TTL});
+          } else {
+            const value=cleanLookupText(data);
+            if (!value) { e.filtered++; continue; }
+            e.records.push({type,value,ttl:a.TTL});
+          }
         }
         e.status=e.records.length?'ok':(e.redactions||e.filtered?'filtered':'empty');
+        break;
       }
-    } else {
       if (d?.objectClassName!=='domain' || typeof d.ldhName!=='string' || d.ldhName.toLowerCase()!==domain) throw publicLookupError('unexpected domain in RDAP response');
       e.records.push({domain});
       // Deliberately drop entities, contact data, free text, hyperlinks, nameservers and all other fields.
@@ -2484,15 +2609,25 @@ async function runPublicLookup(op, domain, type, fetchImpl=fetch) {
         if (['registration','expiration','last changed'].includes(item?.eventAction) && typeof item.eventDate==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(item.eventDate)) e.records.push({event:item.eventAction,date:item.eventDate});
       }
       e.status='ok'; e.detail='Registry domain record';
-    }
-  } catch (err) { e.detail=err.lookupCode || (err.name==='TimeoutError'||err.name==='AbortError'?'request timed out':'network or read error'); }
+    } catch (err) { e.detail=err.lookupCode || 'network or read error'; }
+    break;
+  }
   e.ms=Date.now()-start;
   return e;
 }
 function formatPublicLookup(e,id) {
   const status={ok:'وصلت نتيجة',empty:'مفيش سجل مطابق',filtered:'تم استبعاد سجلات خارج نطاق البحث',failure:'الاستعلام فشل'}[e.status];
   const l=[`${e.op.toUpperCase()} ${e.type||''} ${e.domain}`.replace(/ +/g,' '),status,`المصدر: ${e.source}`,`الوقت UTC: ${e.time} | ${e.ms} ms`,e.detail,`عدد البنود المعروضة: ${e.records.length}`];
-  for (const x of e.records) l.push(x.address ? `${x.type} ${x.address} (TTL ${x.ttl}s)` : x.event ? `${x.event}: ${x.date}` : x.status || x.domain);
+  for (const x of e.records) {
+    if (x.address) l.push(`${x.type} ${x.address} (TTL ${x.ttl}s)`);
+    else if (x.type==='MX' && x.nullMx) l.push(`MX ${x.pref} . (null MX: الدومين مش بيستقبل بريد)`);
+    else if (x.target && x.type==='MX') l.push(`MX ${x.pref} ${x.target} (TTL ${x.ttl}s)`);
+    else if (x.target && x.type==='SRV') l.push(`SRV ${x.prio} ${x.weight} ${x.port} ${x.target} (TTL ${x.ttl}s)`);
+    else if (x.target) l.push(`${x.type} ${x.target} (TTL ${x.ttl}s)`);
+    else if (x.value) l.push(`${x.type} ${x.value} (TTL ${x.ttl}s)`);
+    else if (x.event) l.push(`${x.event}: ${x.date}`);
+    else l.push(x.status || x.domain);
+  }
   if(e.op==='rdap'&&e.redactions) l.push('بيانات الاتصال والنصوص الحرة والحقول غير المعتمدة مش معروضة أو محفوظة.');
   if(e.op==='dns'&&e.redactions) l.push(`عناوين غير عامة اتشالت: ${e.redactions}`);
   if(e.filtered) l.push(`بنود خارج النوع أو الاسم المطلوب، أو فوق حد العرض: ${e.filtered}`);
@@ -2504,7 +2639,7 @@ let publicLookupWindow=[];
 async function tgPublicLookup(chat,p,messageId) {
   const cid=String(chat.id);
   if (chat.type!=='private') return tgSend(cid,'استعلامات النطاق متاحة في الخاص بس.');
-  if (p.bad) return tgSend(cid,'اكتب نطاق واحد من .com أو .net من غير لينك أو مسار. مثال: /dns example.com A أو /rdap example.com');
+  if (p.bad) return tgSend(cid,'اكتب نطاق واحد صحيح بأي امتداد (زي example.com أو cu.edu.eg أو google.co.uk) من غير لينك أو مسار أو بورت. الأنواع: A AAAA MX NS TXT CNAME SOA CAA SRV PTR. مثال: /dns cu.edu.eg MX أو /rdap example.com');
   if (p.op==='lookuplog') {
     const r=await pool.query("SELECT id, evidence FROM domain_lookup_log WHERE chat_id=$1 AND created_at>now()-interval '7 days' ORDER BY id DESC LIMIT 5",[cid]);
     if(!r.rows.length) return tgSend(cid,'مفيش استعلام محفوظ في آخر ٧ أيام.');
@@ -2512,12 +2647,12 @@ async function tgPublicLookup(chat,p,messageId) {
     return;
   }
   const now=Date.now(); publicLookupWindow=publicLookupWindow.filter(t=>now-t<60000);
-  if(publicLookupActive.has(cid)||publicLookupActive.size>=3||publicLookupWindow.length>=12) return tgSend(cid,'في استعلامات شغالة. جرّب بعد دقيقة.');
+  if(publicLookupActive.has(cid)||publicLookupActive.size>=3||publicLookupWindow.length>=30) return tgSend(cid,'في استعلامات شغالة. جرّب بعد دقيقة.');
   publicLookupActive.add(cid); publicLookupWindow.push(now);
   try {
     const limits=await pool.query("SELECT COUNT(*) FILTER(WHERE created_at>now()-interval '1 minute')::int AS recent, COUNT(*) FILTER(WHERE message_id=$2)::int AS repeat FROM domain_lookup_log WHERE chat_id=$1 AND created_at>now()-interval '7 days'",[cid,messageId]);
     if(limits.rows[0].repeat) return;
-    if(limits.rows[0].recent>=3) return tgSend(cid,'الحد ٣ استعلامات في الدقيقة. جرّب بعد دقيقة.');
+    if(limits.rows[0].recent>=10) return tgSend(cid,'الحد ١٠ استعلامات في الدقيقة. جرّب بعد دقيقة.');
     const e=await runPublicLookup(p.op,p.domain,p.type);
     const r=await pool.query('INSERT INTO domain_lookup_log(chat_id,message_id,evidence) VALUES($1,$2,$3::jsonb) ON CONFLICT(chat_id,message_id) DO NOTHING RETURNING id',[cid,messageId,JSON.stringify(e)]);
     if(r.rows[0]) await tgSend(cid,formatPublicLookup(e,r.rows[0].id));
