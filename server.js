@@ -2436,7 +2436,11 @@ app.post('/tg-webhook', (req, res) => {
     if (apkDoc) return handleApkUpload(cidS, apkDoc).catch(e => { console.error('apk upload', e.message); return tgSend(cidS, 'حصلت مشكلة في استقبال الملف: ' + String(e.message).slice(0, 160)); });
     {
       const st = (await pool.query('SELECT pending FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
-      if (st.pending === 'apk_edit' && said) return handleApkEdit(cidS, said, mediaAtt).catch(e => { console.error('apk edit', e.message); return tgSend(cidS, 'التعديل وقع: ' + String(e.message).slice(0, 200)); });
+      if (st.pending === 'apk_edit' && said) {
+        const eTry = apkParseEdits(said);
+        const hasEdit = eTry.name || eTry.pkg || eTry.versionName || eTry.versionCode || eTry.stringFrom || (eTry.icon && mediaAtt);
+        if (hasEdit) return handleApkEdit(cidS, said, mediaAtt).catch(e => { console.error('apk edit', e.message); return tgSend(cidS, 'التعديل وقع: ' + String(e.message).slice(0, 200)); });
+      }
     }
     if (await flowHooks.message(cidS, said)) return;
     const act = TG_ACTIONS[said] || tgMatchAction(said)
