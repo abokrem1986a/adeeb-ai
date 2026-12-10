@@ -1161,20 +1161,35 @@ async function setupTelegramWebhook() {
   const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
   if (!token || !baseUrl) return;
   try {
-    const r = await fetch('https://api.telegram.org/bot' + token + '/setWebhook', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: baseUrl + '/tg-webhook',
-        secret_token: TG_SECRET,
-        drop_pending_updates: false,
-        allowed_updates: ['message', 'edited_message', 'callback_query'],
-      }),
-    });
-    console.log('tg setWebhook', r.status, await r.text().catch(() => ''));
-    const ri = await fetch('https://api.telegram.org/bot' + token + '/getWebhookInfo').then(x => x.json()).catch(() => ({}));
-    const inf = (ri && ri.result) || {};
-    console.log('tg webhook info', JSON.stringify({ url: inf.url || '', allowed: inf.allowed_updates || null, pending: inf.pending_update_count || 0, last_error: inf.last_error_message || '' }));
+    const whInfo = async () => {
+      const ri = await fetch('https://api.telegram.org/bot' + token + '/getWebhookInfo').then(x => x.json()).catch(() => ({}));
+      const i = (ri && ri.result) || {};
+      return { ok: Boolean(ri && ri.ok), err: (ri && ri.description) || '', url: i.url || '', pending: i.pending_update_count || 0, last_error: i.last_error_message || '', last_error_date: i.last_error_date || 0, allowed: i.allowed_updates || null, ip: i.ip_address || '', max_conn: i.max_connections || 0 };
+    };
+    const me = await fetch('https://api.telegram.org/bot' + token + '/getMe').then(x => x.json()).catch(() => ({}));
+    console.log('tg me', JSON.stringify({ ok: Boolean(me && me.ok), id: (me.result && me.result.id) || 0, username: (me.result && me.result.username) || '' }));
+    console.log('tg wh before', JSON.stringify(await whInfo()));
+    const del = await fetch('https://api.telegram.org/bot' + token + '/deleteWebhook', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ drop_pending_updates: false }) }).then(x => x.json()).catch(() => ({}));
+    console.log('tg deleteWebhook', JSON.stringify({ ok: Boolean(del && del.ok), err: (del && del.description) || '' }));
+    await new Promise(r => setTimeout(r, 400));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await fetch('https://api.telegram.org/bot' + token + '/setWebhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: baseUrl + '/tg-webhook',
+          secret_token: TG_SECRET,
+          drop_pending_updates: false,
+          allowed_updates: ['message', 'edited_message', 'callback_query'],
+        }),
+      });
+      const txt = await r.text().catch(() => '');
+      console.log('tg setWebhook', r.status, txt);
+      if (r.ok && /"ok":true/.test(txt)) break;
+      await new Promise(x => setTimeout(x, 800));
+    }
+    await new Promise(r => setTimeout(r, 500));
+    console.log('tg wh after', JSON.stringify(await whInfo()));
     const cmds = { commands: [
       { command: 'models', description: 'اختار الموديل اللي يرد بيه' },
       { command: 'image', description: 'ارسم صورة' },
