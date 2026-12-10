@@ -2216,6 +2216,15 @@ async function apkRebuild(job) {
 // ===================== APK toolkit: Telegram glue =====================
 const APK_TMP = pathx.join(osx.tmpdir(), 'adeeb-apk-files');
 
+function apkWantsUpload(text) {
+  const n = tgNorm(text);
+  if (!n || n.length > 60) return false;
+  if (/(^|\s)apk(\s|$)/i.test(n)) return true;
+  if (/(ارفع|رفع|هرفع|ابعتهولك|ابعتلك)/.test(n) && /(ملف|تطبيق|برنامج|apk)/.test(n)) return true;
+  if (/(حلل|عدل|عدّل|فكك|وقعل|وقّع)/.test(n) && /(apk|تطبيق)/.test(n)) return true;
+  return false;
+}
+
 function apkParseEdits(text) {
   const e = {};
   const lines = String(text || '').split(/\n+/);
@@ -2291,8 +2300,10 @@ async function handleApkUpload(cid, doc) {
   const safe = String(cid).replace(/[^0-9-]/g, '');
   const file = pathx.join(APK_TMP, safe + '.apk');
   try { fsx.writeFileSync(file, buf); } catch (e) { console.error('apk save', e.message); }
+  console.log('tg apk upload ok', cid, name, buf.length);
   let a;
   try { a = apkAnalyze(buf, name); } catch (e) { console.error('apk analyze', e.message); return tgSend(cid, 'التحليل وقع: ' + String(e.message).slice(0, 140)); }
+  console.log('tg apk analyzed', cid, 'entries=' + a.entries, 'dex=' + a.dex.length, 'classes=' + a.classCount, 'err=' + (a.error || 'none'));
   if (a.error) { await tgSend(cid, apkReport(a)); return tgSend(cid, apkLocalCommands()); }
   await pool.query("UPDATE tg_users SET apk_path=$2, apk_name=$3, pending='apk_edit' WHERE chat_id=$1", [cid, file, name]);
   await tgSend(cid, apkReport(a));
@@ -2325,6 +2336,7 @@ async function handleApkEdit(cid, text, iconAtt) {
     if (!/png/i.test(iconAtt.mime || '')) return tgSend(cid, 'الأيقونة لازم تكون PNG. حوّل الصورة PNG وابعتها تاني (مش هقدر أحوّلها على السيرفر).');
     iconBuf = Buffer.from(iconAtt.data, 'base64');
   }
+  console.log('tg apk edit start', cid, JSON.stringify(edits).slice(0, 200));
   const said = [];
   let lastSent = 0;
   const log = async (msg) => {
@@ -2337,9 +2349,10 @@ async function handleApkEdit(cid, text, iconAtt) {
   try {
     out = await apkRebuild({ buf, edits, iconBuf, log });
   } catch (e) {
-    console.error('apk rebuild', e.message);
+    console.error('tg apk build fail', cid, e.message);
     return tgSend(cid, 'التعديل ما كمّلش: ' + String(e.message).slice(0, 400) + '\n\nالخطوات اللي عدت:\n' + said.join('\n'));
   }
+  console.log('tg apk build ok', cid, 'ms=' + out.ms, 'size=' + out.size);
   const base = (row.apk_name || 'app.apk').replace(/\.apk$/i, '');
   const fname = base + '-adeeb.apk';
   try {
@@ -2422,7 +2435,8 @@ app.post('/tg-webhook', (req, res) => {
   const bestPhoto = Array.isArray(m.photo) && m.photo.length ? m.photo[m.photo.length - 1] : null;
   const voiceFile = m.voice || m.audio;
   const docFile = m.document && m.document.mime_type && (m.document.mime_type === 'application/pdf' || m.document.mime_type.startsWith('image/')) ? m.document : null;
-  const apkDoc = m.document && ((/\.apk$/i.test(m.document.file_name || '')) || /android\.package-archive/i.test(m.document.mime_type || '')) ? m.document : null;
+  const docAny = m.document || null;
+  const apkDoc = docAny && ((/\.apk$/i.test(docAny.file_name || '')) || /android\.package-archive/i.test(docAny.mime_type || '')) ? docAny : null;
   (async () => {
     await dbReady;
     let mediaAtt = null;
@@ -2433,13 +2447,37 @@ app.post('/tg-webhook', (req, res) => {
     const said = (typeof m.text === 'string' ? m.text : '').trim();
     const actEarly = TG_ACTIONS[said] || tgMatchAction(said);
     if (actEarly) return tgAction(cidS, actEarly);
-    if (apkDoc) return handleApkUpload(cidS, apkDoc).catch(e => { console.error('apk upload', e.message); return tgSend(cidS, 'حصلت مشكلة في استقبال الملف: ' + String(e.message).slice(0, 160)); });
     {
       const st = (await pool.query('SELECT pending FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
-      if (st.pending === 'apk_edit' && said) {
+      const pend = st.pending || '';
+      const apkFail = (tag) => (e) => { console.error(tag, cidS, e.message); return tgSend(cidS, 'حصلت مشكلة: ' + String(e.message).slice(0, 200)); };
+      if (apkDoc) {
+        console.log('tg apk doc route', cidS, apkDoc.file_name || '', apkDoc.file_size || 0, apkDoc.mime_type || '');
+        return handleApkUpload(cidS, apkDoc).catch(apkFail('apk upload'));
+      }
+      if (docAny && (pend === 'apk' || pend === 'apk_edit')) {
+        if (pend === 'apk_edit' && /^image\//.test(docAny.mime_type || '')) {
+          const iconAtt2 = await tgDownloadFile(docAny.file_id, docAny.mime_type);
+          console.log('tg apk icon route', cidS, docAny.file_name || '', docAny.file_size || 0, docAny.mime_type || '');
+          return handleApkEdit(cidS, (m.caption || '').trim() || 'الأيقونة', iconAtt2).catch(apkFail('apk icon'));
+        }
+        console.log('tg apk doc route state=' + pend, cidS, docAny.file_name || '', docAny.file_size || 0, docAny.mime_type || '');
+        return handleApkUpload(cidS, docAny).catch(apkFail('apk upload'));
+      }
+      if (said && apkWantsUpload(said)) {
+        console.log('tg apk intent', cidS, said.slice(0, 50));
+        return tgAction(cidS, 'apk');
+      }
+      if (pend === 'apk' && said) {
+        console.log('tg apk wait-file nudge', cidS, said.slice(0, 50));
+        return tgSend(cidS, '📎 أنا مستني الملف نفسه، مش كلام عنه.\nفي تليجرام: علامة المشبك 📎 تحت خالص → File (مش Photo) → اختار ملف الـ APK.\nمش هينفع أعدّل تطبيق على جهازك من غير ما الملف يوصلني هنا.');
+      }
+      if (pend === 'apk_edit' && said) {
         const eTry = apkParseEdits(said);
         const hasEdit = eTry.name || eTry.pkg || eTry.versionName || eTry.versionCode || eTry.stringFrom || (eTry.icon && mediaAtt);
-        if (hasEdit) return handleApkEdit(cidS, said, mediaAtt).catch(e => { console.error('apk edit', e.message); return tgSend(cidS, 'التعديل وقع: ' + String(e.message).slice(0, 200)); });
+        if (hasEdit) return handleApkEdit(cidS, said, mediaAtt).catch(apkFail('apk edit'));
+        console.log('tg apk edit unparsed', cidS, said.slice(0, 50));
+        return tgSend(cidS, 'مش لاقي تعديل في الكلام ده.\n' + apkEditHelp() + '\n\nولو عايز تسألني سؤال عادي، اضغط «💬 دردشة» الأول.');
       }
     }
     if (await flowHooks.message(cidS, said)) return;
