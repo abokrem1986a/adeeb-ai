@@ -161,7 +161,7 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   await pool.query('DELETE FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
 }));
-async function callGemini(system, history, attach, useSearch) {
+async function callGemini(system, history, attach, useSearch, modelName) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
   const contents = history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
@@ -172,13 +172,15 @@ async function callGemini(system, history, attach, useSearch) {
     systemInstruction: { parts: [{ text: system }] },
     contents,
     generationConfig: { temperature: 0.8, maxOutputTokens: 4096 },
+    safetySettings: ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT']
+      .map(category => ({ category, threshold: 'BLOCK_NONE' })),
   };
   if (useSearch) body.tools = [{ google_search: {} }];
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName || MODEL}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok && useSearch) return callGemini(system, history, attach, false);
+  if (!r.ok && useSearch) return callGemini(system, history, attach, false, modelName);
   if (!r.ok) { const e = new Error((j.error && j.error.message) || 'gemini error'); e.status = r.status; throw e; }
   const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
   const text = parts ? parts.map(p => p.text || '').join('') : '';
@@ -1374,6 +1376,32 @@ app.post('/admin/run', (req, res) => {
   if (multi) { multiSearchReport(chatId, multi).catch(e => console.error('admin multi fail', e.message)); return res.json({ ok: true, chatId: chatId, mode: 'multi' }); }
   tgResearch(chatId, text).catch(e => console.error('admin run fail', e.message));
   return res.json({ ok: true, chatId: chatId });
+});
+app.post('/admin/chat', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const text = String((req.body && req.body.text) || '').slice(0, 2000);
+  const model = String((req.body && req.body.model) || '').trim();
+  if (text.length < 3) return res.status(400).json({ error: 'bad input' });
+  const sys = AGENTS.assistant.sys + ' ' + IMG_HINT + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE);
+  const hist = [{ role: 'user', content: text }];
+  const t0 = Date.now();
+  (async () => {
+    if (model === 'list') {
+      let list = MODEL_LIST;
+      try { list = await fetchFreeModels(true); } catch (e) { list = MODEL_LIST; }
+      return res.json({ ok: true, openrouter: Boolean(OPENROUTER_KEY), gemini_model: MODEL, models: (list || []).map(m => ({ id: m.id, name: m.name })).slice(0, 40) });
+    }
+    try {
+      let reply;
+      if (/^gemini/i.test(model)) reply = await callGemini(sys, hist, null, false, model);
+      else if (model) reply = await callOpenRouter(sys, hist, model);
+      else reply = await callChat(sys, hist, null, false, 'admintest');
+      return res.json({ ok: true, model: model || MODEL, ms: Date.now() - t0, len: reply.length, reply });
+    } catch (e) {
+      return res.status(500).json({ ok: false, model: model || MODEL, ms: Date.now() - t0, error: String(e.message || e).slice(0, 200) });
+    }
+  })();
 });
 app.get('/admin/research', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
