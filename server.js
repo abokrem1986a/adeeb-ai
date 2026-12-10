@@ -38,6 +38,8 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS wa_messages (id SERIAL PRIMARY KEY, phone TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, wamid TEXT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS tg_users (chat_id TEXT PRIMARY KEY, name TEXT, agent TEXT DEFAULT 'assistant', blocked BOOLEAN DEFAULT FALSE, last_image_id TEXT, created_at TIMESTAMPTZ DEFAULT now(), last_seen TIMESTAMPTZ DEFAULT now());
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS last_image_id TEXT;
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS model TEXT;
+    ALTER TABLE wa_users ADD COLUMN IF NOT EXISTS model TEXT;
     CREATE TABLE IF NOT EXISTS tg_messages (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tg_msg_id BIGINT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS user_memory (user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS generated_images (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BYTEA NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
@@ -88,6 +90,11 @@ function limit(key, max, ms) {
   a.push(now); hits.set(key, a);
   return a.length > max;
 }
+// --- start listening before the DB is ready (cold starts stay fast), gate only what needs the DB ---
+const dbReady = initDb();
+app.use('/api', (req, res, next) => {
+  dbReady.then(() => next()).catch(e => { console.error('db not ready', e.message); res.status(503).json({ error: 'الخدمة بتقوم دلوقتي، جرب بعد لحظة' }); });
+});
 app.get('/api/config', (req, res) => res.json({ brand: BRAND, agents: Object.fromEntries(Object.entries(AGENTS).map(([k, v]) => [k, { name: v.name, icon: v.icon, desc: v.desc }])) }));
 app.post('/api/signup', wrap(async (req, res) => {
   if (limit('su' + req.ip, 10, 3600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
@@ -162,7 +169,7 @@ async function callGemini(system, history, attach, useSearch) {
 // ---------- OpenRouter (primary for text chat) ----------
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || '';
 const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || '').trim(); // set OPENROUTER_MODEL to pick the model; empty = Gemini
-async function callOpenRouter(system, history) {
+async function callOpenRouter(system, history, model) {
   const messages = [{ role: 'system', content: system }].concat(
     history.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))
   );
@@ -174,7 +181,7 @@ async function callOpenRouter(system, history) {
       'HTTP-Referer': process.env.PUBLIC_URL || 'https://adeeb-ai.onrender.com',
       'X-Title': 'adeeb-ai',
     },
-    body: JSON.stringify({ model: OPENROUTER_MODEL, messages, temperature: 0.8, max_tokens: 4096 }),
+    body: JSON.stringify({ model: model || OPENROUTER_MODEL, messages, temperature: 0.8, max_tokens: 4096 }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error((j.error && j.error.message) || 'openrouter error'); e.status = r.status; throw e; }
@@ -184,15 +191,18 @@ async function callOpenRouter(system, history) {
 }
 // Text chat goes to OpenRouter when a key is set; media, PDFs, voice and live search stay on Gemini,
 // and any OpenRouter failure falls back to Gemini so chat never stops.
-async function callChat(system, history, attach, useSearch, tag) {
+async function callChat(system, history, attach, useSearch, tag, modelOverride) {
   const media = Boolean(attach && attach.data);
-  if (OPENROUTER_KEY && OPENROUTER_MODEL && !media && !useSearch) {
+  const model = modelOverride || OPENROUTER_MODEL;
+  if (OPENROUTER_KEY && model && !media && !useSearch) {
     try {
-      const out = await callOpenRouter(system, history);
-      console.log('chat provider: openrouter', OPENROUTER_MODEL, tag || '');
+      const out = await callOpenRouter(system, history, model);
+      console.log('chat provider: openrouter', model, tag || '');
       return out;
     } catch (e) {
-      console.error('chat provider: openrouter failed', e.status, e.message, '-> fallback gemini', tag || '');
+      console.error('chat provider: openrouter failed', model, e.status, e.message, tag || '');
+      if (modelOverride) throw e;
+      console.error('chat provider: fallback gemini', tag || '');
     }
   }
   const out = await callGemini(system, history, attach, useSearch);
@@ -421,6 +431,55 @@ const BOT_CHANNELS = {
   wa: { users: 'wa_users', messages: 'wa_messages', idCol: 'phone', msgIdCol: 'wamid', label: 'واتساب', hint: 'الرد هيتبعت على واتساب: اكتب نص عادي قصير نسبيا، وممكن تستخدم *نجمة* للخط العريض.' },
   tg: { users: 'tg_users', messages: 'tg_messages', idCol: 'chat_id', msgIdCol: 'tg_msg_id', label: 'تيليجرام', hint: 'الرد هيتبعت على تيليجرام: اكتب نص عادي واضح ومختصر.' },
 };
+// ---------- free model picker ----------
+const MODEL_BAD = new Set(['recursive/flint-latest:free', '~recursive/flint-latest:free', 'recursive/flint-v1.1:free', 'scaledown/toolcall:free', 'meta/muse-ember-1.1:free', 'nvidia/nemotron-3.5-super-vl:free', 'nvidia/nemotron-3.5-lightning:free', 'liquid/lfm-3-1.7b:free']);
+const MODEL_FIRST = ['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'nvidia/nemotron-3-ultra-550b-a55b:free'];
+let MODEL_LIST = [], MODEL_MAP = {}, MODEL_AT = 0;
+function modelShort(id) { return crypto.createHash('md5').update(id).digest('hex').slice(0, 8); }
+function modelLabel(id) { const m = MODEL_LIST.find(x => x.id === id); return m ? m.name : String(id || '').replace(/:free$/, '').split('/').pop(); }
+async function fetchFreeModels(force) {
+  if (!force && MODEL_LIST.length && Date.now() - MODEL_AT < 30 * 60e3) return MODEL_LIST;
+  const r = await fetch('https://openrouter.ai/api/v1/models');
+  const j = await r.json().catch(() => ({}));
+  const arr = Array.isArray(j.data) ? j.data : [];
+  const list = arr.filter(m => {
+    const p = m.pricing || {};
+    const outs = (m.architecture && m.architecture.output_modalities) || [];
+    return Number(p.prompt) === 0 && Number(p.completion) === 0 && outs.length === 1 && outs[0] === 'text' && !MODEL_BAD.has(m.id);
+  }).map(m => ({
+    id: m.id,
+    name: String(m.name || m.id).replace(/\s*\(free\)\s*$/i, '').replace(/\s*\(.*?\)\s*$/g, '').replace(/^[^:]{1,24}:\s*/, '').trim().slice(0, 26),
+    short: modelShort(m.id),
+    ctx: m.context_length || 0,
+  }));
+  list.sort((a, b) => {
+    const ia = MODEL_FIRST.indexOf(a.id), ib = MODEL_FIRST.indexOf(b.id);
+    if (ia !== ib) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    return b.ctx - a.ctx;
+  });
+  MODEL_LIST = list.slice(0, 24);
+  MODEL_MAP = {};
+  MODEL_LIST.forEach(m => { MODEL_MAP[m.short] = m.id; });
+  MODEL_AT = Date.now();
+  console.log('free models', MODEL_LIST.length);
+  return MODEL_LIST;
+}
+async function tgSendModelMenu(chatId, cur) {
+  let list = [];
+  try { list = await fetchFreeModels(false); } catch (e) { console.error('models fetch', e.message); }
+  if (!list.length) return tgSend(chatId, 'مش قادر أجيب قائمة الموديلات دلوقتي. جرب بعد شوية.');
+  const rows = [];
+  for (let i = 0; i < list.length; i += 2) {
+    rows.push(list.slice(i, i + 2).map(m => ({ text: (cur === m.id ? '✅ ' : '') + m.name, callback_data: 'mdl:' + m.short })));
+  }
+  rows.push([{ text: '↩️ الموديل الأساسي', callback_data: 'mdl:default' }]);
+  const now = cur ? modelLabel(cur) : (OPENROUTER_MODEL || MODEL);
+  await tgApi('sendMessage', {
+    chat_id: chatId,
+    text: '🤖 اختار الموديل اللي يرد بيه:\nالحالي: ' + now + '\n(كلهم مجانيين — ' + list.length + ' موديل)',
+    reply_markup: { inline_keyboard: rows },
+  });
+}
 function botMenu() {
   return 'أهلا بيك في *' + BRAND + '* 👋\nاختار المساعد برقمه:\n' + BOT_ORDER.map((k, i) => (i + 1) + '. ' + AGENTS[k].icon + ' ' + AGENTS[k].name + ' - ' + AGENTS[k].desc).join('\n') + '\n\nاكتب *جديد* عشان تبدأ محادثة من الصفر، و*قائمة* عشان ترجع للقايمة دي.';
 }
@@ -514,12 +573,26 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   } else if (voiceMatch && hist.length) {
     hist[hist.length - 1].content = queryText;
   }
-  let reply;
-  try { reply = await callChat(AGENTS[u.agent].sys + ' ' + cfg.hint + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE), hist, mediaAtt || null, shouldUseSearch(u.agent, queryText), channel); }
-  catch (e) {
-    console.error('gemini', e.status, e.message);
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE);
+  const useSearchNow = shouldUseSearch(u.agent, queryText);
+  const chosen = (u.model || '').trim();
+  let reply, modelNote = '';
+  try {
+    if (chosen && !mediaAtt) {
+      try { reply = await callChat(sysPrompt, hist, null, useSearchNow, channel, chosen); }
+      catch (e) {
+        console.error(channel, 'chosen model failed', chosen, e.status, e.message);
+        modelNote = '⚠️ الموديل ' + modelLabel(chosen) + ' ' + (e.status === 429 ? 'وصل حده المسموح' : (e.status ? 'رجع خطأ ' + e.status : 'مش راضي يرد')) + '، رديت من الموديل الأساسي.\n\n';
+        reply = await callChat(sysPrompt, hist, mediaAtt || null, useSearchNow, channel);
+      }
+    } else {
+      reply = await callChat(sysPrompt, hist, mediaAtt || null, useSearchNow, channel);
+    }
+  } catch (e) {
+    console.error('chat', e.status, e.message);
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
   }
+  if (modelNote) reply = modelNote + reply;
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
   if ((voiceMatch || heard) && sendAudio) {
     try {
@@ -591,7 +664,7 @@ async function tgSendMenu(chatId) {
   for (let i = 0; i < BOT_ORDER.length; i += 2) {
     rows.push(BOT_ORDER.slice(i, i + 2).map(k => ({ text: AGENTS[k].icon + ' ' + AGENTS[k].name, callback_data: 'agent:' + k })));
   }
-  rows.push([{ text: '🆕 محادثة جديدة', callback_data: 'new' }]);
+  rows.push([{ text: '🤖 الموديلات', callback_data: 'models' }, { text: '🆕 محادثة جديدة', callback_data: 'new' }]);
   const text = 'أهلا بيك في ' + BRAND + ' 👋\nاختار المساعد من الأزرار، أو ابعت:\n• *ارسم/صمم ...* لتصميم صورة\n• صورة + وصف لتعديلها\n• رسالة صوتية أو *بصوت ...* للرد الصوتي\n• ملف PDF لتلخيصه أو ترجمته';
   await tgApi('sendMessage', { chat_id: chatId, text, reply_markup: { inline_keyboard: rows } });
 }
@@ -636,7 +709,24 @@ app.post('/tg-webhook', (req, res) => {
   if (cb && cb.message && cb.message.chat) {
     const cid = String(cb.message.chat.id), data = cb.data || '';
     (async () => {
+      await dbReady;
       await tgApi('answerCallbackQuery', { callback_query_id: cb.id });
+      if (data === 'models') {
+        const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
+        return tgSendModelMenu(cid, row && row.model);
+      }
+      if (data.startsWith('mdl:')) {
+        const key = data.slice(4);
+        if (key === 'default') {
+          await pool.query('UPDATE tg_users SET model=NULL WHERE chat_id=$1', [cid]);
+          return tgSend(cid, 'تمام، رجعت للموديل الأساسي: ' + (OPENROUTER_MODEL || MODEL));
+        }
+        let id = MODEL_MAP[key];
+        if (!id) { try { await fetchFreeModels(true); } catch (e) { console.error('models refetch', e.message); } id = MODEL_MAP[key]; }
+        if (!id) return tgSend(cid, 'القائمة اتغيرت. ابعت /models واختار من جديد.');
+        await pool.query('INSERT INTO tg_users(chat_id,model) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET model=$2', [cid, id]);
+        return tgSend(cid, 'تمام، بقيت برد بموديل: ' + modelLabel(id) + '\n(لو وقع أو اتزنق هقولك وأرد من الأساسي)');
+      }
       if (data === 'new') {
         await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cid]);
         return tgSend(cid, 'بدأنا محادثة جديدة. اكتب طلبك.');
@@ -657,10 +747,15 @@ app.post('/tg-webhook', (req, res) => {
   const voiceFile = m.voice || m.audio;
   const docFile = m.document && m.document.mime_type && (m.document.mime_type === 'application/pdf' || m.document.mime_type.startsWith('image/')) ? m.document : null;
   (async () => {
+    await dbReady;
     let mediaAtt = null;
     if (bestPhoto) mediaAtt = await tgDownloadFile(bestPhoto.file_id);
     else if (voiceFile) mediaAtt = await tgDownloadFile(voiceFile.file_id, voiceFile.mime_type || 'audio/ogg');
     else if (docFile) mediaAtt = await tgDownloadFile(docFile.file_id, docFile.mime_type);
+    if (typeof m.text === 'string' && /^\s*(\/models|موديلات|الموديلات|models)\s*$/i.test(m.text)) {
+      const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [String(m.chat.id)])).rows[0];
+      return tgSendModelMenu(String(m.chat.id), row && row.model);
+    }
     await botHandle({
       channel: 'tg',
       userId: m.chat.id,
@@ -684,7 +779,7 @@ async function setupTelegramWebhook() {
     const r = await fetch('https://api.telegram.org/bot' + token + '/setWebhook', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: baseUrl + '/tg-webhook', secret_token: TG_SECRET, drop_pending_updates: true }),
+      body: JSON.stringify({ url: baseUrl + '/tg-webhook', secret_token: TG_SECRET, drop_pending_updates: false }),
     });
     console.log('tg setWebhook', r.status, await r.text().catch(() => ''));
   } catch (e) { console.error('tg setWebhook err', e.message); }
@@ -692,4 +787,5 @@ async function setupTelegramWebhook() {
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 const port = process.env.PORT || 3000;
-initDb().then(() => app.listen(port, () => { console.log('up on', port); setupTelegramWebhook(); })).catch(e => { console.error(e); process.exit(1); });
+app.listen(port, () => { console.log('up on', port); });
+dbReady.then(() => setupTelegramWebhook()).catch(e => console.error('db init failed', e.message));
