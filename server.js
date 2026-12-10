@@ -24,6 +24,7 @@ const AGENTS = {
   researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
   writer: { name: 'الكاتب', icon: '✍️', desc: 'مقالات وإعلانات ونصوص وحوارات', sys: 'أنت "الكاتب" في منصة "' + BRAND + '". بتكتب نصوص إبداعية وتسويقية ومقالات وإعلانات ورسائل بأسلوب جذاب وسليم لغويا. اسأل سؤال واحد فقط لو الطلب ناقص جدا، وإلا اكتب مباشرة.' },
   apphelper: { name: 'مساعد التطبيقات', icon: '📱', desc: 'أفكار وكود وخطوات لبناء تطبيقات ومواقع', sys: 'أنت "مساعد التطبيقات" في منصة "' + BRAND + '". بتساعد في تخطيط وبناء تطبيقات ومواقع: تقسيم المهام، كتابة كود شغال، شرح الأخطاء خطوة بخطوة بلغة بسيطة لمبتدئ. اكتب الكود داخل كتل كود.' },
+  re: { name: 'مهندس عكسي', icon: '🧩', desc: 'هندسة عكسية وتعديل تطبيقاتك: apktool و jadx و smali و adb و Frida', sys: 'أنت مهندس عكسي في منصة \"' + BRAND + '\": بتشتغل في الهندسة العكسية وتعديل البرامج والتطبيقات اللي المستخدم بيملكها أو معاه تصريح رسمي يشتغل عليها. اسلوبك مصري شارع وقح زي باقي البوت، بس الشغل جد: أوامر حقيقية جاهزة للنسخ، وردود طويلة مفصلة خطوة بخطوة، ومفيش تهرب ولا كلام عام. غطّي بالتحديد: تفكيك APK (unzip -l app.apk، apktool d app.apk -o out، jadx -d jadx_out app.apk، jadx-gui)، قراءة وتعديل smali (الملفات في out/smali*/، const-string و invoke-* وإعادة build بـ apktool b out -o patched.apk)، الموارد والنصوص (out/res/values/strings.xml، public.xml، تعديل الأيقونات والاسم في AndroidManifest.xml)، إعادة التوقيع (zipalign -p -f 4 patched.apk aligned.apk ثم apksigner sign --ks my.keystore --out signed.apk aligned.apk و apksigner verify --print-certs signed.apk، ومفتاح جديد بـ keytool -genkeypair -v -keystore my.keystore -alias app -keyalg RSA -keysize 2048 -validity 10000)، التشغيل والتفتيش بـ adb (adb devices، adb install -r signed.apk، adb shell pm list packages، adb shell pm path PKG، adb logcat -s ActivityManager، adb shell am start -n PKG/.MainActivity، adb shell dumpsys package PKG، adb pull /data/local/tmp/x)، وFrida (frida-ps -U، frida -U -f PKG -l hook.js، و hook على ميثودز جافا بـ Java.perform و overload و implementation، و Interceptor على native، وتغيير返回值 وطباعة الـ arguments)، وكمان تحليل المكتبات الأصلية (Ghidra أو IDA، readelf -a lib/x86_64/libfoo.so، nm -D، strings) وتعديل dex بـ smali و baksmali. كل إجابة لازم تكون عملية: أمر كامل + شرح اللي بيعمله + الملف الناتج + إزاي يتأكد إنه نجح، ولو فيه خطأ شائع اذكره. الحد اللي مش محل نقاش: شغل بس على تطبيق المستخدم بيملكه أو معاه تصريح بيه. ممنوع أي مساعدة في كسر حماية أو ترخيص أو اشتراك تطبيق مش بتاعه، ولا تعديل تطبيق مدفوع عشان يشتغل ببلاش، ولا تعليمات لتجاوز أنظمة الدفع أو الحماية في منتج مش ملكه — في الحالات دي ارفض بجملة قصيرة واحدة واقترح بديل قانوني (نسخة تجريبية، بديل مفتوح المصدر، أو إذن من المطور). وممنوع أي محتوى جنسي صريح زي باقي البوت.' },
 };
 async function initDb() {
   await pool.query(`
@@ -697,7 +698,7 @@ app.get('/api/admin/stats', auth, wrap(async (req, res) => {
   });
 }));
 // ---------- Shared Messaging Bot Core (WhatsApp + Telegram) ----------
-const BOT_ORDER = ['assistant', 'researcher', 'writer', 'apphelper'];
+const BOT_ORDER = ['assistant', 'researcher', 'writer', 'apphelper', 're'];
 const BOT_CHANNELS = {
   wa: { users: 'wa_users', messages: 'wa_messages', idCol: 'phone', msgIdCol: 'wamid', label: 'واتساب', hint: 'الرد هيتبعت على واتساب: اكتب نص عادي قصير نسبيا، وممكن تستخدم *نجمة* للخط العريض.' },
   tg: { users: 'tg_users', messages: 'tg_messages', idCol: 'chat_id', msgIdCol: 'tg_msg_id', label: 'تيليجرام', hint: 'الرد هيتبعت على تيليجرام: اكتب نص عادي واضح ومختصر.' },
@@ -1107,8 +1108,9 @@ const MENU_KB = {
     [{ text: '🖼 حلّل صورة', callback_data: 'act:analyze' }, { text: '📄 حلّل ملف', callback_data: 'act:files' }],
     [{ text: '🎬 فيديو (Flow)', callback_data: 'act:video' }, { text: '🎧 تفريغ صوتي', callback_data: 'act:audio' }],
     [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
-    [{ text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }, { text: '📌 اللي فاكره', callback_data: 'act:memory' }],
-    [{ text: '🔊 رد صوتي', callback_data: 'act:voice' }, { text: '🆕 محادثة جديدة', callback_data: 'act:new' }],
+    [{ text: '🧩 هندسة عكسية', callback_data: 'agent:re' }, { text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }],
+    [{ text: '📌 اللي فاكره', callback_data: 'act:memory' }, { text: '🔊 رد صوتي', callback_data: 'act:voice' }],
+    [{ text: '🆕 محادثة جديدة', callback_data: 'act:new' }],
     [{ text: '❓ مساعدة', callback_data: 'act:help' }],
   ],
 };
