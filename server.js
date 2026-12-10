@@ -339,6 +339,12 @@ function drawPrompt(text) {
   const noun = /(?:^|\s)(صوره|صور|رسمه|رسم|تصميم|لوجو|شعار|بوستر|بانر|كارت|خلفيه|ايقونه|ملصق|كاريكاتير)(?=\s|$)/.exec(t);
   return noun ? noun[1] : 'صوره فنيه جميله';
 }
+function imageAspect(text) {
+  const t = AR_FOLD(text);
+  if (/(طولي|بالطول|راسي|رأسي|9:16)/.test(t)) return '9:16';
+  if (/(عريض|بالعرض|افقي|أفقي|16:9)/.test(t)) return '16:9';
+  return '1:1';
+}
 function isEditIntent(text) {
   return /^\s*(?:عدل|غير|بدل|شيل|امسح|احذف|اضف|حط|لون|خلي|حول|ارسم|صمم|اعمل|edit|change|remove|add|replace|make|turn)(?=\s|$)/i.test(AR_FOLD(text));
 }
@@ -632,6 +638,9 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   const text = (rawText || '').trim();
   if (u.pending === 'image' && text && !mediaAtt) {
     await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    if (channel === 'tg' && flowHooks && flowHooks.enqueueImage) {
+      try { if (await flowHooks.enqueueImage(uid, text, imageAspect(text))) return; } catch (e) { console.error('flow enqueue', e.message); }
+    }
     if (sendPhoto) {
       if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
       try {
@@ -698,6 +707,9 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   let editAtt = hasImage && text && isEditIntent(text) ? mediaAtt : null;
   if (!mediaAtt && !editAtt && channel === 'tg' && u.last_image_id && (refersPrev || (wantsEdit && !dp))) {
     editAtt = await getStoredImageAtt(u.last_image_id);
+  }
+  if (dp && !editAtt && channel === 'tg' && flowHooks && flowHooks.enqueueImage) {
+    try { if (await flowHooks.enqueueImage(uid, dp, imageAspect(text))) return; } catch (e) { console.error('flow enqueue', e.message); }
   }
   if ((dp || editAtt) && sendPhoto) {
     if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
@@ -932,7 +944,7 @@ async function tgDownloadFile(fileId, fallbackMime) {
   const mime = fallbackMime || (p.endsWith('.png') ? 'image/png' : p.endsWith('.pdf') ? 'application/pdf' : p.endsWith('.oga') || p.endsWith('.ogg') ? 'audio/ogg' : 'image/jpeg');
   return { mime, data: buf.toString('base64') };
 }
-const flowHooks = require('./flow')(app, { pool, tgApi, tgSend });
+const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
 app.post('/tg-webhook', (req, res) => {
   const secOk = req.headers['x-telegram-bot-api-secret-token'] === TG_SECRET;
   const kind = req.body && (req.body.callback_query ? ('cb:' + String(req.body.callback_query.data || '').slice(0, 24)) : (req.body.message ? 'msg' : Object.keys(req.body || {}).join(',')));
