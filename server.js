@@ -281,7 +281,7 @@ async function geminiTtsWav(text) {
   if (!key) throw new Error('NO_KEY');
   const body = {
     contents: [{ parts: [{ text: 'اقرأ النص التالي بصوت طبيعي وواضح بالعامية المصرية:\n' + String(text).slice(0, 1500) }] }],
-    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } } },
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } } },
   };
   const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
@@ -319,19 +319,26 @@ async function edgeTtsMp3(text) {
   if (buf.length < 2000) throw new Error('tiny ' + buf.length);
   return buf;
 }
-// Gemini first (his key), but never let it hold the voice: hedge, then edge-tts, then gTTS.
-const GEMINI_TTS_WAIT_MS = Number(process.env.GEMINI_TTS_WAIT_MS || 3500);
+// Gemini first (his key). Being slow is not a reason to change voice: wait for it.
+// Only a real error, or a hard ceiling, falls back to edge-tts, then gTTS.
+const GEMINI_TTS_WAIT_MS = Number(process.env.GEMINI_TTS_WAIT_MS || 20000);
+const GEMINI_TTS_MAX_MS = Number(process.env.GEMINI_TTS_MAX_MS || 120000);
+function ttsTimeout(p, ms, label) {
+  let t;
+  return Promise.race([
+    p.finally(() => clearTimeout(t)),
+    new Promise((_, rej) => { t = setTimeout(() => rej(new Error(label + ' >' + ms + 'ms')), ms); }),
+  ]);
+}
 async function voiceChain(text) {
-  const g = geminiTtsWav(text);
-  g.catch(() => {});
+  const slow = setTimeout(() => console.log('tts gemini slow >' + GEMINI_TTS_WAIT_MS + 'ms, still waiting'), GEMINI_TTS_WAIT_MS);
   try {
-    const wav = await Promise.race([
-      g,
-      new Promise((_, rej) => setTimeout(() => rej(new Error('gemini slow >' + GEMINI_TTS_WAIT_MS + 'ms')), GEMINI_TTS_WAIT_MS)),
-    ]);
+    const wav = await ttsTimeout(geminiTtsWav(text), GEMINI_TTS_MAX_MS, 'gemini hard-timeout');
     return { buf: wav, mime: 'audio/wav', engine: 'gemini' };
   } catch (e) {
-    console.error('tts gemini skip', e.status || '', e.message);
+    console.error('tts gemini fail', e.status || '', e.message);
+  } finally {
+    clearTimeout(slow);
   }
   try {
     const mp3 = await edgeTtsMp3(text);
