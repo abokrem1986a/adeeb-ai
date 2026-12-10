@@ -277,6 +277,45 @@ async function updateMemory(uid) {
   await pool.query('INSERT INTO user_memory(user_id,facts,updated_at) VALUES($1,$2,now()) ON CONFLICT (user_id) DO UPDATE SET facts=$2, updated_at=now()', [uid, String(out).slice(0, 4000)]);
 }
 app.get('/api/memory', auth, wrap(async (req, res) => res.json({ facts: await getMemory(req.user.id) })));
+// ---------- ElevenLabs (primary voice: Laura, eleven_v4) ----------
+// Free tier = 10,000 characters/month, so we voice short replies only and cap
+// the spoken text at a sentence boundary. Every call logs its character cost.
+const ELEVEN_KEY = process.env.ELEVENLABS_API_KEY || '';
+const ELEVEN_VOICE_ID = process.env.ELEVEN_VOICE_ID || 'FGY2WhTYpPnrIDTdsKH5';
+const ELEVEN_MODEL = process.env.ELEVEN_MODEL || 'eleven_v4';
+const ELEVEN_MAX_CHARS = Number(process.env.ELEVEN_MAX_CHARS || 350);
+const ELEVEN_SKIP_OVER = Number(process.env.ELEVEN_SKIP_OVER || 700);
+const ELEVEN_MONTH_CHARS = Number(process.env.ELEVEN_MONTH_CHARS || 9000);
+let elevenCharsUsed = 0;
+function voiceTextFor(text, maxChars) {
+  const t = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[*_`#>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!maxChars || t.length <= maxChars) return t;
+  const cut = t.slice(0, maxChars);
+  const m = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('\u061F'), cut.lastIndexOf('!'), cut.lastIndexOf('\u060C'));
+  return (m > maxChars * 0.5 ? cut.slice(0, m + 1) : cut).trim();
+}
+async function elevenTtsMp3(text) {
+  if (!ELEVEN_KEY) throw new Error('NO_ELEVEN_KEY');
+  const clean = voiceTextFor(text, ELEVEN_MAX_CHARS);
+  if (!clean) throw new Error('EMPTY');
+  const r = await fetch('https://api.elevenlabs.io/v1/text-to-speech/' + ELEVEN_VOICE_ID + '?output_format=mp3_44100_128', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'xi-api-key': ELEVEN_KEY },
+    body: JSON.stringify({ text: clean, model_id: ELEVEN_MODEL, voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.25 } }),
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!r.ok) { const b = await r.text().catch(() => ''); const e = new Error('eleven ' + r.status + ' ' + b.slice(0, 140)); e.status = r.status; throw e; }
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length < 2000) throw new Error('eleven tiny ' + buf.length);
+  elevenCharsUsed += clean.length;
+  console.log('eleven tts', clean.length, 'chars', buf.length, 'bytes', 'used', elevenCharsUsed, '/', ELEVEN_MONTH_CHARS);
+  return buf;
+}
 async function geminiTtsWav(text) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
@@ -332,6 +371,20 @@ function ttsTimeout(p, ms, label) {
   ]);
 }
 async function voiceChain(text) {
+  const plain = voiceTextFor(text, 0);
+  if (!plain) throw new Error('EMPTY_TEXT');
+  if (plain.length > ELEVEN_SKIP_OVER) {
+    console.log('tts skip long reply', plain.length, 'chars -> text only');
+    throw new Error('LONG_REPLY_TEXT_ONLY');
+  }
+  if (ELEVEN_KEY && elevenCharsUsed < ELEVEN_MONTH_CHARS) {
+    try {
+      const mp3 = await elevenTtsMp3(plain);
+      return { buf: mp3, mime: 'audio/mpeg', engine: 'eleven' };
+    } catch (e) {
+      console.error('tts eleven fail', e.status || '', e.message);
+    }
+  }
   const slow = setTimeout(() => console.log('tts gemini slow >' + GEMINI_TTS_WAIT_MS + 'ms, still waiting'), GEMINI_TTS_WAIT_MS);
   try {
     const wav = await ttsTimeout(geminiTtsWav(text), GEMINI_TTS_MAX_MS, 'gemini hard-timeout');
