@@ -444,31 +444,6 @@ app.get('/api/images/:id', wrap(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.end(r.rows[0].data);
 }));
-// TEMP diagnostics (guarded): what Telegram thinks of our webhook right now.
-app.get('/diag-tg', async (req, res) => {
-  if (req.query.k !== 'k7f3q9x2m4') return res.sendStatus(404);
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const out = { tokenPresent: Boolean(token), secretLen: String(TG_SECRET || '').length };
-  try {
-    const r = await fetch('https://api.telegram.org/bot' + token + '/getWebhookInfo');
-    const j = await r.json().catch(() => ({}));
-    out.status = r.status;
-    out.info = j.result ? {
-      url: j.result.url,
-      pending_update_count: j.result.pending_update_count,
-      last_error_date: j.result.last_error_date,
-      last_error_message: j.result.last_error_message,
-      max_connections: j.result.max_connections,
-      allowed_updates: j.result.allowed_updates,
-    } : null;
-    out.error = j.description || null;
-  } catch (e) { out.error = String(e.message).slice(0, 160); }
-  try {
-    const me = await (await fetch('https://api.telegram.org/bot' + token + '/getMe')).json();
-    out.bot = me.result ? { id: me.result.id, username: me.result.username } : null;
-  } catch (e) { out.meError = String(e.message).slice(0, 120); }
-  return res.json(out);
-});
 function shouldUseSearch(agent, text) {
   if (agent === 'researcher') return true;
   return /(?:النهارده|اليوم|سعر|اسعار|أسعار|دولار|ذهب|أخبار|اخبار|مباراة|ماتش|الطقس|توقعات|حاليا|حاليًا|2026|2025)/i.test(text || '');
@@ -894,9 +869,7 @@ async function tgAction(cid, action) {
     await pool.query('UPDATE tg_users SET model=NULL WHERE chat_id=$1', [cid]);
     return tgSend(cid, 'ردودي النصية بقت من Gemini بمفتاحك (الافتراضي)، وأي موديل تاني تختاره من «🤖 الموديلات» بيبقى احتياطي لما Gemini يزنق.\nملاحظة: اشتراك Gemini Pro بيعمل شغل جوه تطبيق Gemini على الويب، مش في الـ API، فمش بيرفع حدود البوت هنا.\nتجرب Gemini Pro بنفسك: https://gemini.google.com');
   }
-  if (action === 'flow') {
-    return tgSend(cid, 'Flow خدمة فيديو على الويب، ومش موصولة بالبوت لحد دلوقتي (مش هدّعي إن البوت بيعمل فيديو).\nتفتحها من هنا: https://labs.google/flow\nأول ما نوصلها هتشتغل من نفس الزرار.');
-  }
+  if (action === 'flow') return flowHooks.start(cid);
   if (action === 'agents') return tgSendMenu(cid);
   if (action === 'memory') {
     const row = (await pool.query('SELECT name, agent, model, voice_off, last_image_id FROM tg_users WHERE chat_id=$1', [cid])).rows[0] || {};
@@ -959,8 +932,12 @@ async function tgDownloadFile(fileId, fallbackMime) {
   const mime = fallbackMime || (p.endsWith('.png') ? 'image/png' : p.endsWith('.pdf') ? 'application/pdf' : p.endsWith('.oga') || p.endsWith('.ogg') ? 'audio/ogg' : 'image/jpeg');
   return { mime, data: buf.toString('base64') };
 }
+const flowHooks = require('./flow')(app, { pool, tgApi, tgSend });
 app.post('/tg-webhook', (req, res) => {
-  if (req.headers['x-telegram-bot-api-secret-token'] !== TG_SECRET) return res.sendStatus(403);
+  const secOk = req.headers['x-telegram-bot-api-secret-token'] === TG_SECRET;
+  const kind = req.body && (req.body.callback_query ? ('cb:' + String(req.body.callback_query.data || '').slice(0, 24)) : (req.body.message ? 'msg' : Object.keys(req.body || {}).join(',')));
+  console.log('tg in', secOk ? 'ok' : 'badauth', kind);
+  if (!secOk) return res.sendStatus(403);
   res.sendStatus(200);
   const cb = req.body && req.body.callback_query;
   if (cb && cb.message && cb.message.chat) {
@@ -972,6 +949,7 @@ app.post('/tg-webhook', (req, res) => {
       if (data === 'more' || data.startsWith('act:')) {
         return tgAction(cid, data === 'more' ? 'more' : data.slice(4));
       }
+      if (await flowHooks.callback(cid, data)) return;
       if (data === 'models') {
         const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
         return tgSendModelMenu(cid, row && row.model);
@@ -1017,6 +995,7 @@ app.post('/tg-webhook', (req, res) => {
     else if (docFile) mediaAtt = await tgDownloadFile(docFile.file_id, docFile.mime_type);
     const cidS = String(m.chat.id);
     const said = (typeof m.text === 'string' ? m.text : '').trim();
+    if (await flowHooks.message(cidS, said)) return;
     const act = TG_ACTIONS[said]
       || (/^(\/models|موديلات|الموديلات|models)$/i.test(said) ? 'models' : '')
       || (/^\/image/i.test(said) ? 'image' : '')
