@@ -1115,7 +1115,7 @@ async function jobStep(j, name) {
   if (name === 'github') return await mGitHub(q);
   if (name === 'hackerone') return await mReaderPage('HackerOne', q, 'https://hackerone.com/hacktivity?queryString=' + encodeURIComponent(q), /hackerone\.com\/reports\//);
   if (name === 'bugcrowd') return await mReaderPage('Bugcrowd', q, 'https://bugcrowd.com/engagements?search=' + encodeURIComponent(q), /bugcrowd\.com\//);
-  if (name === 'compose') { return { note: jobCompose(j), hits: [] }; }
+  if (name === 'compose') { return { note: await jobComposeDeep(j), hits: [] }; }
   if (name === 'deliver') {
     const c = (j.steps || []).find(s => s.name === 'compose');
     if (!c || !c.note) throw new Error('مفيش محتوى جاهز للتسليم');
@@ -1123,6 +1123,55 @@ async function jobStep(j, name) {
     return { note: 'sent', hits: [] };
   }
   throw new Error('خطوة مش معروفة: ' + name);
+}
+async function jobComposeDeep(j) {
+  const day = SRC_DAY();
+  const items = []; const seen = new Set();
+  for (const s of j.steps) for (const h of (s.hits || [])) { if (!h.url || seen.has(h.url)) continue; seen.add(h.url); items.push(Object.assign({ engine: s.name }, h)); }
+  const picked = items.slice(0, 10);
+  const reads = [];
+  for (const it of picked) {
+    const r = { url: it.url, title: it.title, engine: it.engine, opened: false, chars: 0, kind: '', err: '', meta: '', text: '' };
+    let host = '';
+    try { host = new URL(it.url).hostname.replace(/^www\./, ''); } catch (e) { host = ''; }
+    r.host = host;
+    if (/^github\.com$/i.test(host)) {
+      r.class = 'مشروع GitHub';
+      const m = it.url.match(/github\.com\/([^\/]+)\/([^\/#?]+)/);
+      if (m) {
+        try {
+          const rr = await fetchLogged('https://api.github.com/repos/' + m[1] + '/' + m[2], 20000, { 'X-Return-Format': 'json', 'Accept': 'application/vnd.github+json' });
+          const g = JSON.parse(rr.text);
+          r.meta = 'إنشاء ' + String(g.created_at || '').slice(0, 10) + ' — آخر تحديث ' + String(g.updated_at || '').slice(0, 10) + ' — نجوم ' + (g.stargazers_count || 0) + ' — وصف: ' + String(g.description || 'بدون').slice(0, 90);
+          r.opened = true; r.chars = rr.text.length; r.kind = 'ok';
+        } catch (e) { r.kind = e.kind || 'other'; r.err = String(e.message || e).slice(0, 60); }
+      }
+    } else {
+      r.class = /(^|\.)(google\.com|googleblog\.com|sheerid\.com)$/i.test(host) ? 'رسمي' : /\.(edu|gov|ac\.[a-z]{2})$/i.test(host) ? 'أكاديمي/حكومي' : 'ثانوي';
+      try {
+        const t = await readUrlText(it.url, 2200);
+        r.opened = true; r.chars = String(t).length; r.kind = 'ok'; r.text = t;
+      } catch (e) { r.kind = e.kind || 'other'; r.err = String(e.message || e).slice(0, 60); }
+    }
+    reads.push(r);
+  }
+  const opened = reads.filter(r => r.opened);
+  const corpus = opened.map((r, i) => '[' + (i + 1) + '] ' + r.class + ' — ' + r.url + '\n' + (r.meta ? r.meta + '\n' : '') + String(r.text || '').slice(0, 1400)).join('\n\n');
+  let body = '';
+  if (corpus) {
+    try {
+      body = await callGemini('انت محلل تقني دقيق. اكتب بالعربي الفصيح البسيط. التزم: (1) ما تدّعيش وجود ثغرة إلا لو فيه تقرير منشور وموثق، واذكر رابطه. (2) افصل بوضوح بين: مؤكد من مصدر رسمي / مؤكد من تقرير منشور / غير مثبت. (3) وجود أداة أو مشروع اسمه SheerID مش دليل على ثغرة. (4) اذكر أي مصدر اتفتح واتقرأ وأي واحد فشل وليه. (5) ممنوع تخترع أسماء أو روابط.',
+        [{ role: 'user', content: 'المهمة: ' + j.query + '\n\nالمصادر المقروءة:\n' + corpus + '\n\nاكتب تقرير مختصر: هل فيه ثغرة موثقة منشورة؟ إيه المؤكد وإيه غير المثبت؟ وإيه اللي محتاج اختبار في نطاق برنامج الثغرات.' }], null, false);
+    } catch (e) { body = 'تحليل Gemini وقع: ' + String(e.message || e).slice(0, 120); }
+  }
+  const readLog = reads.map((r, i) => (i + 1) + ') ' + r.class + ' — ' + r.url + '\n   ' + (r.opened ? ('اتفتحت واتقرأ ' + r.chars + ' حرف' + (r.meta ? ' — ' + r.meta : '')) : ('مقدرتش أفتحها: ' + (r.kind === 'refused' ? 'الموقع رفض الوصول' : r.kind === 'conn' ? 'فشل اتصال' : r.kind === 'extract' ? 'فشل استخراج نص' : 'خطأ') + ' (' + r.err + ')')));
+  const st = j.attempts || {};
+  return '🧩 تقرير المهمة ' + j.id + ': ' + j.query + '\n\n' +
+    'اللي اتفتح واتقرأ: ' + opened.length + ' من ' + reads.length + ' مصدر\n\n' +
+    (body ? body.trim() + '\n\n' : '') +
+    '━━━━━━━━━━\nحالة كل مصدر\n' + readLog.join('\n') + '\n\n' +
+    'استهلاك المهمة: Tavily ' + (st._tavily || 0) + ' كريدت — Gemini ' + (st._gemini || 0) + ' نداء — توكنات: مدخل ' + (st._tin || 0) + ' / مخرج ' + (st._tout || 0) + '\n' +
+    'تاريخ الوصول: ' + day;
 }
 function jobCompose(j) {
   const day = SRC_DAY();
