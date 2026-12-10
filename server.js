@@ -97,6 +97,12 @@ function limit(key, max, ms) {
 }
 // --- start listening before the DB is ready (cold starts stay fast), gate only what needs the DB ---
 const dbReady = initDb();
+function withTimeout(p, ms, label) {
+  const t = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout ' + label + ' ' + ms + 'ms')), ms));
+  return Promise.race([Promise.resolve(p), t]);
+}
+process.on('unhandledRejection', e => console.error('unhandledRejection', (e && e.message) || e));
+process.on('uncaughtException', e => console.error('uncaughtException', (e && e.message) || e));
 app.use('/api', (req, res, next) => {
   dbReady.then(() => next()).catch(e => { console.error('db not ready', e.message); res.status(503).json({ error: 'الخدمة بتقوم دلوقتي، جرب بعد لحظة' }); });
 });
@@ -958,6 +964,14 @@ async function tgSendMore(cid) {
 }
 async function tgAction(cid, action) {
   console.log('tg act', cid, action);
+  try { return await tgActionInner(cid, action); }
+  catch (e) {
+    console.error('tg act fail', action, e.status || '', e.message);
+    try { await tgSend(cid, 'معلش، «' + action + '» حصلت مشكلة: ' + String(e.message).slice(0, 140)); } catch (e2) { console.error('tg act notify', e2.message); }
+    return true;
+  }
+}
+async function tgActionInner(cid, action) {
   if (action === 'models') {
     const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
     return tgSendModelMenu(cid, row && row.model);
@@ -1051,14 +1065,15 @@ app.post('/tg-webhook', (req, res) => {
   const cb = req.body && req.body.callback_query;
   if (cb && cb.message && cb.message.chat) {
     const cid = String(cb.message.chat.id), data = cb.data || '';
+    // stop the button spinner first, never behind DB work
+    tgApi('answerCallbackQuery', { callback_query_id: cb.id }).catch(e => console.error('tg cb answer', e.message));
     (async () => {
-      await dbReady;
       console.log('tg cb', cid, JSON.stringify(data).slice(0, 40));
-      try { await tgApi('answerCallbackQuery', { callback_query_id: cb.id }); } catch (e) { console.error('tg cb answer', e.message); }
+      await withTimeout(dbReady, 8000, 'db');
       if (data === 'more' || data === 'menu' || data.startsWith('act:')) {
-        return tgAction(cid, data === 'more' ? 'menu' : data === 'menu' ? 'menu' : data.slice(4));
+        return withTimeout(tgAction(cid, data.startsWith('act:') ? data.slice(4) : 'menu'), 25000, 'action');
       }
-      if (await flowHooks.callback(cid, data)) return;
+      if (await withTimeout(flowHooks.callback(cid, data), 20000, 'flow cb')) return;
       if (data === 'models') {
         const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
         return tgSendModelMenu(cid, row && row.model);
@@ -1087,7 +1102,10 @@ app.post('/tg-webhook', (req, res) => {
       }
       console.log('tg cb unknown', cid, data);
       return tgSend(cid, 'الزرار ده قديم. اضغط «الموديلات» من الكيبورد تحت أو ابعت /models.');
-    })().catch(e => console.error('tg cb', e));
+    })().catch(async e => {
+      console.error('tg cb fail', cid, JSON.stringify(data).slice(0, 30), e.message);
+      try { await tgSend(cid, 'معلش، الزرار «' + String(data).slice(0, 24) + '» مردش: ' + String(e.message).slice(0, 120) + '\nابعت /start لو عايز القائمة تاني.'); } catch (e2) { console.error('tg cb notify', e2.message); }
+    });
     return;
   }
   const m = req.body && req.body.message;
@@ -1138,9 +1156,17 @@ async function setupTelegramWebhook() {
     const r = await fetch('https://api.telegram.org/bot' + token + '/setWebhook', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: baseUrl + '/tg-webhook', secret_token: TG_SECRET, drop_pending_updates: false }),
+      body: JSON.stringify({
+        url: baseUrl + '/tg-webhook',
+        secret_token: TG_SECRET,
+        drop_pending_updates: false,
+        allowed_updates: ['message', 'edited_message', 'callback_query'],
+      }),
     });
     console.log('tg setWebhook', r.status, await r.text().catch(() => ''));
+    const ri = await fetch('https://api.telegram.org/bot' + token + '/getWebhookInfo').then(x => x.json()).catch(() => ({}));
+    const inf = (ri && ri.result) || {};
+    console.log('tg webhook info', JSON.stringify({ url: inf.url || '', allowed: inf.allowed_updates || null, pending: inf.pending_update_count || 0, last_error: inf.last_error_message || '' }));
     const cmds = { commands: [
       { command: 'models', description: 'اختار الموديل اللي يرد بيه' },
       { command: 'image', description: 'ارسم صورة' },
