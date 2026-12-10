@@ -39,6 +39,8 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS tg_users (chat_id TEXT PRIMARY KEY, name TEXT, agent TEXT DEFAULT 'assistant', blocked BOOLEAN DEFAULT FALSE, last_image_id TEXT, created_at TIMESTAMPTZ DEFAULT now(), last_seen TIMESTAMPTZ DEFAULT now());
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS last_image_id TEXT;
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS model TEXT;
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS pending TEXT;
+    ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS voice_reply BOOLEAN DEFAULT FALSE;
     ALTER TABLE wa_users ADD COLUMN IF NOT EXISTS model TEXT;
     CREATE TABLE IF NOT EXISTS tg_messages (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tg_msg_id BIGINT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS user_memory (user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
@@ -532,6 +534,20 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     } catch (e) { console.error(channel, 'stt', e.status, e.message); }
   }
   const text = (rawText || '').trim();
+  if (u.pending === 'image' && text && !mediaAtt) {
+    await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
+    if (sendPhoto) {
+      if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
+      try {
+        const img = await makeImage(text, null);
+        await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', '[صورة مصممة]']);
+        return await sendPhoto(uid, img.buf, img.mime, 'دي الصورة اللي طلبتها 🎨');
+      } catch (e) {
+        console.error(channel, 'img pending', e.status, e.message);
+        return send(uid, e.status === 429 ? 'الحد المسموح للصور خلص دلوقتي، جرب بعد شوية.' : 'تعذر تصميم الصورة دلوقتي، جرب تاني.');
+      }
+    }
+  }
   const normalizedNum = text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
   const n = parseInt(normalizedNum, 10);
   if (!mediaAtt && /^(\/start|\/menu|قائمة|القائمة|menu|start|hi|hello|مرحبا|السلام عليكم)$/i.test(text)) {
@@ -594,7 +610,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   if (modelNote) reply = modelNote + reply;
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
-  if ((voiceMatch || heard) && sendAudio) {
+  if ((voiceMatch || heard || u.voice_reply) && sendAudio) {
     try {
       const wav = await geminiTtsWav(reply);
       return await sendAudio(uid, wav, reply.slice(0, 900));
@@ -654,10 +670,23 @@ async function tgApi(method, payload) {
   if (!r.ok) console.error('tg', method, r.status, await r.text().catch(() => ''));
   return r;
 }
-async function tgSend(chatId, text) {
+const REPLY_KB = {
+  keyboard: [
+    [{ text: '🤖 الموديلات' }, { text: '🎨 ارسم صورة' }],
+    [{ text: '🔊 رد صوتي' }, { text: '🆕 محادثة جديدة' }],
+    [{ text: '🧑‍💻 المساعدين' }, { text: '❓ مساعدة' }],
+  ],
+  resize_keyboard: true,
+  is_persistent: true,
+};
+async function tgSend(chatId, text, extra) {
   const chunks = [];
   for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
-  for (const c of chunks) await tgApi('sendMessage', { chat_id: chatId, text: c });
+  for (let i = 0; i < chunks.length; i++) {
+    const body = { chat_id: chatId, text: chunks[i] };
+    if (i === chunks.length - 1) Object.assign(body, extra || { reply_markup: REPLY_KB });
+    await tgApi('sendMessage', body);
+  }
 }
 async function tgSendMenu(chatId) {
   const rows = [];
@@ -752,9 +781,31 @@ app.post('/tg-webhook', (req, res) => {
     if (bestPhoto) mediaAtt = await tgDownloadFile(bestPhoto.file_id);
     else if (voiceFile) mediaAtt = await tgDownloadFile(voiceFile.file_id, voiceFile.mime_type || 'audio/ogg');
     else if (docFile) mediaAtt = await tgDownloadFile(docFile.file_id, docFile.mime_type);
-    if (typeof m.text === 'string' && /^\s*(\/models|موديلات|الموديلات|models)\s*$/i.test(m.text)) {
-      const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [String(m.chat.id)])).rows[0];
-      return tgSendModelMenu(String(m.chat.id), row && row.model);
+    const cidS = String(m.chat.id);
+    const said = (typeof m.text === 'string' ? m.text : '').trim();
+    if (said === '🤖 الموديلات' || /^(\/models|موديلات|الموديلات|models)$/i.test(said)) {
+      const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cidS])).rows[0];
+      return tgSendModelMenu(cidS, row && row.model);
+    }
+    if (said === '🎨 ارسم صورة' || /^\/image/i.test(said)) {
+      await pool.query('INSERT INTO tg_users(chat_id,pending) VALUES($1,$2) ON CONFLICT (chat_id) DO UPDATE SET pending=$2', [cidS, 'image']);
+      return tgSend(cidS, 'ابعت وصف الصورة اللي عايزها في رسالة، وأنا أرسمها وأبعتهالك.');
+    }
+    if (said === '🔊 رد صوتي' || /^\/voice/i.test(said)) {
+      const row = (await pool.query('INSERT INTO tg_users(chat_id) VALUES($1) ON CONFLICT (chat_id) DO UPDATE SET last_seen=now() RETURNING voice_reply', [cidS])).rows[0];
+      const on = !(row && row.voice_reply);
+      await pool.query('UPDATE tg_users SET voice_reply=$2 WHERE chat_id=$1', [cidS, on]);
+      return tgSend(cidS, on ? 'تمام، ردودي هتوصلك صوت كمان. اضغط الزرار تاني عشان توقفها.' : 'قفلت الرد الصوتي، هرجع أرد نص.');
+    }
+    if (said === '🆕 محادثة جديدة' || /^(\/new|جديد|new)$/i.test(said)) {
+      await pool.query('DELETE FROM tg_messages WHERE chat_id=$1', [cidS]);
+      return tgSend(cidS, 'بدأنا محادثة جديدة. اكتب طلبك.');
+    }
+    if (said === '🧑‍💻 المساعدين' || /^(\/agents|المساعدين)$/i.test(said)) {
+      return tgSendMenu(cidS);
+    }
+    if (said === '❓ مساعدة' || /^(\/help|help|مساعدة)$/i.test(said)) {
+      return tgSend(cidS, 'أنا بوت ' + BRAND + '. اللي بعمله:\n• 🎨 ارسم صورة — ابعت الوصف وأنا أرسمها وأبعتهالك صورة.\n• 🔊 رد صوتي — تشغّل أو توقف إن ردي يوصلك صوت.\n• 🤖 الموديلات — تختار الموديل اللي يرد بيه.\n• 🆕 محادثة جديدة — نمسح اللي فات ونبدأ من الأول.\n• 🧑‍💻 المساعدين — تبدّل بين المساعد العام/الباحث/الكاتب/مساعد التطبيقات.\nوكمان: صورة + وصف لتعديلها، ملف PDF لتلخيصه، أو رسالة صوتية وأنا أسمعها وأرد عليها.');
     }
     await botHandle({
       channel: 'tg',
@@ -782,6 +833,21 @@ async function setupTelegramWebhook() {
       body: JSON.stringify({ url: baseUrl + '/tg-webhook', secret_token: TG_SECRET, drop_pending_updates: false }),
     });
     console.log('tg setWebhook', r.status, await r.text().catch(() => ''));
+    const cmds = { commands: [
+      { command: 'models', description: 'اختار الموديل اللي يرد بيه' },
+      { command: 'image', description: 'ارسم صورة' },
+      { command: 'voice', description: 'رد صوتي شغال/مقفول' },
+      { command: 'new', description: 'محادثة جديدة' },
+      { command: 'help', description: 'مساعدة' },
+    ] };
+    const r2 = await fetch('https://api.telegram.org/bot' + token + '/setMyCommands', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cmds),
+    });
+    console.log('tg setMyCommands', r2.status, await r2.text().catch(() => ''));
+    const r3 = await fetch('https://api.telegram.org/bot' + token + '/setChatMenuButton', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ menu_button: { type: 'commands' } }),
+    });
+    console.log('tg setChatMenuButton', r3.status, await r3.text().catch(() => ''));
   } catch (e) { console.error('tg setWebhook err', e.message); }
 }
 app.get('/healthz', (req, res) => res.send('ok'));
