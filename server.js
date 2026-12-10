@@ -296,6 +296,52 @@ async function geminiTtsWav(text) {
   const rate = Number((/rate=(\d+)/.exec(mime) || [])[1] || 24000);
   return pcmToWav(Buffer.from(inline.data, 'base64'), rate, 1, 16);
 }
+let EdgeTTS = null;
+try { EdgeTTS = require('node-edge-tts').EdgeTTS; } catch (e) { console.error('edge-tts not installed', e.message); }
+const EDGE_VOICE = process.env.EDGE_TTS_VOICE || 'ar-EG-SalmaNeural';
+async function edgeTtsMp3(text) {
+  if (!EdgeTTS) throw new Error('NO_EDGE_TTS');
+  const clean = String(text || '').replace(/[*_`#>]/g, '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 900);
+  if (!clean) throw new Error('EMPTY');
+  const tts = new EdgeTTS({
+    voice: EDGE_VOICE,
+    lang: 'ar-EG',
+    outputFormat: 'audio-24khz-48kbitrate-mono-mp3',
+    rate: process.env.EDGE_TTS_RATE || '+0%',
+    pitch: process.env.EDGE_TTS_PITCH || '+0Hz',
+    volume: '+0%',
+    saveSubtitles: false,
+    timeout: 20000,
+  });
+  const parts = [];
+  for await (const chunk of tts.streamAudio(clean)) { if (Buffer.isBuffer(chunk)) parts.push(chunk); }
+  const buf = Buffer.concat(parts);
+  if (buf.length < 2000) throw new Error('tiny ' + buf.length);
+  return buf;
+}
+// Gemini first (his key), but never let it hold the voice: hedge, then edge-tts, then gTTS.
+const GEMINI_TTS_WAIT_MS = Number(process.env.GEMINI_TTS_WAIT_MS || 3500);
+async function voiceChain(text) {
+  const g = geminiTtsWav(text);
+  g.catch(() => {});
+  try {
+    const wav = await Promise.race([
+      g,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('gemini slow >' + GEMINI_TTS_WAIT_MS + 'ms')), GEMINI_TTS_WAIT_MS)),
+    ]);
+    return { buf: wav, mime: 'audio/wav', engine: 'gemini' };
+  } catch (e) {
+    console.error('tts gemini skip', e.status || '', e.message);
+  }
+  try {
+    const mp3 = await edgeTtsMp3(text);
+    return { buf: mp3, mime: 'audio/mpeg', engine: 'edge-salma' };
+  } catch (e2) {
+    console.error('tts edge fail', e2.message);
+  }
+  const mp3 = await gttsMp3(text);
+  return { buf: mp3, mime: 'audio/mpeg', engine: 'gtts' };
+}
 async function gttsMp3(text) {
   const t = String(text || '').replace(/[*_`#>]/g, '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 570);
   if (!t) throw new Error('EMPTY');
@@ -795,14 +841,9 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   if (wantVoice && (sendVoice || sendAudio)) {
     const t0 = Date.now();
     const deliver = (buf, mime) => (sendVoice ? sendVoice(uid, buf, mime, reply.slice(0, 900)) : sendAudio(uid, buf, reply.slice(0, 900)));
-    gttsMp3(reply)
-      .then(mp3 => { console.log(channel, 'tts ok gtts', uid, mp3.length, (Date.now() - t0) + 'ms'); return deliver(mp3, 'audio/mpeg'); })
-      .catch(e => {
-        console.error(channel, 'tts fail gtts', e.status || '', e.message);
-        geminiTtsWav(reply)
-          .then(wav => { console.log(channel, 'tts ok gemini', uid, wav.length, (Date.now() - t0) + 'ms'); return deliver(wav, 'audio/wav'); })
-          .catch(e2 => console.error(channel, 'tts fail gemini', e2.status || '', e2.message));
-      });
+    voiceChain(reply)
+      .then(r => { console.log(channel, 'tts ok', r.engine, uid, r.buf.length, (Date.now() - t0) + 'ms'); return deliver(r.buf, r.mime); })
+      .catch(e => console.error(channel, 'tts none', e.status || '', e.message));
   }
 }
 // ---------- WhatsApp Cloud API ----------
