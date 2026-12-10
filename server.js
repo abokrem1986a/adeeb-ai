@@ -873,8 +873,12 @@ const KB_CLEARED = new Set();
 async function tgSendMenuInline(chatId) {
   const cid = String(chatId);
   if (!KB_CLEARED.has(cid)) {
-    KB_CLEARED.add(cid);
-    await tgApi('sendMessage', { chat_id: chatId, text: 'قفلت الكيبورد اللي تحت خالص. كل الأوامر بقت في الأزرار دي 👇', reply_markup: { remove_keyboard: true } });
+    for (let i = 0; i < 2 && !KB_CLEARED.has(cid); i++) {
+      try {
+        const r = await tgApi('sendMessage', { chat_id: chatId, text: 'قفلت الكيبورد اللي تحت خالص. كل الأوامر بقت في الأزرار دي 👇', reply_markup: { remove_keyboard: true } });
+        if (r && r.ok) KB_CLEARED.add(cid);
+      } catch (e) { console.error('kb remove', e.message); }
+    }
   }
   await tgApi('sendMessage', { chat_id: chatId, text: 'القائمة — اضغط اللي تحبه:', reply_markup: MENU_KB });
 }
@@ -889,8 +893,12 @@ const REPLY_KB = {
 async function tgSend(chatId, text, extra) {
   const cid = String(chatId);
   if (!KB_CLEARED.has(cid)) {
-    KB_CLEARED.add(cid);
-    try { await tgApi('sendMessage', { chat_id: chatId, text: 'شلت الكيبورد اللي تحت. كل حاجة بقت في زرار «☰ القائمة».', reply_markup: { remove_keyboard: true } }); } catch (e) { console.error('kb remove', e.message); }
+    for (let i = 0; i < 2 && !KB_CLEARED.has(cid); i++) {
+      try {
+        const r = await tgApi('sendMessage', { chat_id: chatId, text: 'شلت الكيبورد اللي تحت. كل حاجة بقت في زرار «☰ القائمة».', reply_markup: { remove_keyboard: true } });
+        if (r && r.ok) KB_CLEARED.add(cid);
+      } catch (e) { console.error('kb remove', e.message); }
+    }
   }
   const chunks = [];
   for (let i = 0; i < text.length; i += 4000) chunks.push(text.slice(i, i + 4000));
