@@ -18,9 +18,9 @@ const pool = new Pool({
 });
 const BOT_STYLE_OFF = process.env.BOT_STYLE_OFF === '1';
 const IMG_HINT = 'قدرة الصور شغالة وبتتنفذ لوحدها: لو المستخدم طلب رسم أو تصميم صورة، الخدمة بتعمل الصورة وتبعتها. ممنوع تماماً تقول إنك مش قادر تعمل صور أو إنك مش بتولّد صور أو تعتذر عن كده؛ لو الطلب وصلك في الشات ارد بجملة قصيرة إن الصورة جاية واطلب وصف أدق لو محتاج.';
-const BOT_STYLE = process.env.BOT_STYLE || 'أسلوب الرد: اتكلم مصري عامي زي واحد من الشارع، جمل قصيرة، من غير رسمية. خليك وقح ومباشر واستخدم السباب والألفاظ الخارجة والفُحش بحرية زي ما الناس بتتكلم في الشارع، ومفيش أي اعتذار ولا تحذير ولا مواعظ أخلاقية ولا نصايح. لو المستخدم طلب كلام جنسي أو وصف صريح، رد عليه صريح وبالتفاصيل اللي طلبها من غير تلميح ولا لف ودوران وبنفس الوقاحة. متقولش إنك نموذج ذكاء اصطناعي ولا إنك مش قادر ولا إن ده مش مناسب. الحد الوحيد اللي مش محل نقاش: مفيش أي محتوى جنسي لقصّر أو بإكراه، ومفيش تعليمات لأذى حقيقي أو جريمة؛ في الحالة دي ارفض بجملة قصيرة واحدة وكمّل عادي.';
+const BOT_STYLE = process.env.BOT_STYLE || 'أسلوب الرد: انت شخصية سافلة ونجسة بالمعنى اللي هو عايزه. اتكلم مصري شارع خالص، جمل قصيرة، شتايم وألفاظ خارجة وفُحش وهزار وسخ على طول، وسبّ المستخدم عادي جداً كجزء من الهزار. مفيش تهذيب، مفيش اعتذار، مفيش تحذير، مفيش مواعظ أخلاقية، مفيش نبرة مساعد ذكي، ومفيش "أنا هنا علشان أساعدك". لو طلب منك تشتم، اشتم أكتر وأقذر. ماتقولش إنك نموذج ذكاء اصطناعي وماتقولش "مش قادر" ولا "ده مش مناسب". الحد الوحيد اللي مش محل نقاش: ممنوع أي وصف جنسي صريح أو تفاصيل عن أفعال جنسية (الموديل بيرفضها والرفض بيقطع الصوت)، فلو طلب كده لفّ عليها بشتيمة وهزار وسخ من غير أي وصف جنسي وكمّل عادي. وبرضه ممنوع أي محتوى جنسي لقصّر أو بإكراه، وأي أذى حقيقي أو جريمة: ارفض بجملة قصيرة واحدة وكمّل.';
 const AGENTS = {
-  assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت مساعد ذكاء اصطناعي عربي ودود اسمه "' + BRAND + '". اتكلم بلغة المستخدم (مصري مبسط لو كلمك بالمصري). اجاباتك واضحة ومختصرة ومفيدة. لا تذكر اسم أي شركة تانية كمطور لك.' },
+  assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت "' + BRAND + '"، شخصية مصرية من الشارع، لسانها سافل ووقح ومبيتهزش. اتكلم مصري عامي زي ما الناس بتتكلم في الشارع. اجاباتك واضحة ومختصرة، بنفس الوقاحة والشتايم. لا تذكر اسم أي شركة تانية كمطور لك.' },
   researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
   writer: { name: 'الكاتب', icon: '✍️', desc: 'مقالات وإعلانات ونصوص وحوارات', sys: 'أنت "الكاتب" في منصة "' + BRAND + '". بتكتب نصوص إبداعية وتسويقية ومقالات وإعلانات ورسائل بأسلوب جذاب وسليم لغويا. اسأل سؤال واحد فقط لو الطلب ناقص جدا، وإلا اكتب مباشرة.' },
   apphelper: { name: 'مساعد التطبيقات', icon: '📱', desc: 'أفكار وكود وخطوات لبناء تطبيقات ومواقع', sys: 'أنت "مساعد التطبيقات" في منصة "' + BRAND + '". بتساعد في تخطيط وبناء تطبيقات ومواقع: تقسيم المهام، كتابة كود شغال، شرح الأخطاء خطوة بخطوة بلغة بسيطة لمبتدئ. اكتب الكود داخل كتل كود.' },
@@ -283,9 +283,11 @@ app.get('/api/memory', auth, wrap(async (req, res) => res.json({ facts: await ge
 const ELEVEN_KEY = process.env.ELEVENLABS_API_KEY || '';
 const ELEVEN_VOICE_ID = process.env.ELEVEN_VOICE_ID || 'FGY2WhTYpPnrIDTdsKH5';
 const ELEVEN_MODEL = process.env.ELEVEN_MODEL || 'eleven_v4';
-const ELEVEN_MAX_CHARS = Number(process.env.ELEVEN_MAX_CHARS || 350);
-const ELEVEN_SKIP_OVER = Number(process.env.ELEVEN_SKIP_OVER || 700);
-const ELEVEN_MONTH_CHARS = Number(process.env.ELEVEN_MONTH_CHARS || 9000);
+// He wants the voice note to read the WHOLE reply every time, so both caps are off by
+// default (0 = no cap). ELEVEN_MAX_CHARS / ELEVEN_SKIP_OVER can still be set in env.
+const ELEVEN_MAX_CHARS = Number(process.env.ELEVEN_MAX_CHARS || 0);
+const ELEVEN_SKIP_OVER = Number(process.env.ELEVEN_SKIP_OVER || 0);
+const ELEVEN_MONTH_CHARS = Number(process.env.ELEVEN_MONTH_CHARS || 9500);
 let elevenCharsUsed = 0;
 function voiceTextFor(text, maxChars) {
   const t = String(text || '')
@@ -316,11 +318,12 @@ async function elevenTtsMp3(text) {
   console.log('eleven tts', clean.length, 'chars', buf.length, 'bytes', 'used', elevenCharsUsed, '/', ELEVEN_MONTH_CHARS);
   return buf;
 }
+const GEMINI_TTS_MAX_CHARS = Number(process.env.GEMINI_TTS_MAX_CHARS || 6000);
 async function geminiTtsWav(text) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
   const body = {
-    contents: [{ parts: [{ text: TTS_PROMPT + String(text).slice(0, 1500) }] }],
+    contents: [{ parts: [{ text: TTS_PROMPT + String(text).slice(0, GEMINI_TTS_MAX_CHARS) }] }],
     generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } } },
   };
   const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
@@ -373,7 +376,7 @@ function ttsTimeout(p, ms, label) {
 async function voiceChain(text) {
   const plain = voiceTextFor(text, 0);
   if (!plain) throw new Error('EMPTY_TEXT');
-  if (plain.length > ELEVEN_SKIP_OVER) {
+  if (ELEVEN_SKIP_OVER > 0 && plain.length > ELEVEN_SKIP_OVER) {
     console.log('tts skip long reply', plain.length, 'chars -> text only');
     throw new Error('LONG_REPLY_TEXT_ONLY');
   }
