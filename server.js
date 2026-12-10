@@ -444,17 +444,6 @@ app.get('/api/images/:id', wrap(async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.end(r.rows[0].data);
 }));
-// TEMP diagnostics (guarded): does voice generation work on this key?
-app.get('/diag-tts', async (req, res) => {
-  if (req.query.k !== 'k7f3q9x2m4') return res.sendStatus(404);
-  try {
-    const t0 = Date.now();
-    const wav = await geminiTtsWav('أهلا بيك، دي تجربة صوت من البوت.');
-    return res.json({ ok: true, bytes: wav.length, ms: Date.now() - t0, model: TTS_MODEL });
-  } catch (e) {
-    return res.status(500).json({ ok: false, status: e.status || 0, error: String(e.message).slice(0, 200), model: TTS_MODEL });
-  }
-});
 function shouldUseSearch(agent, text) {
   if (agent === 'researcher') return true;
   return /(?:النهارده|اليوم|سعر|اسعار|أسعار|دولار|ذهب|أخبار|اخبار|مباراة|ماتش|الطقس|توقعات|حاليا|حاليًا|2026|2025)/i.test(text || '');
