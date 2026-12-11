@@ -335,7 +335,8 @@ async function callChat(system, history, attach, useSearch, tag, modelOverride) 
     console.log('chat provider: openrouter', modelOverride, tag || '');
     return out;
   }
-  const canFallback = Boolean(OPENROUTER_KEY && OPENROUTER_MODEL);
+  // a weak free model must never answer the chat: it invents execution that never happened
+  const canFallback = Boolean(OPENROUTER_KEY && OPENROUTER_MODEL) && process.env.CHAT_FALLBACK === '1';
   if (Date.now() > geminiChatBlockedUntil) {
     try {
       let out = null;
@@ -2619,7 +2620,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     }
   } catch (e) {
     console.error('chat', e.status, e.message);
-    return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
+    return send(uid, e.status === 429 ? 'جوجل وصل حده المسموح دلوقتي، ومش هرد بموديل أضعف. جرب بعد شوية.' : 'جوجل مشغول دلوقتي ومش هرد بموديل أضعف عشان ما أقولش حاجة مش حقيقية. جرب تاني بعد لحظة.');
   }
   if (modelNote) reply = modelNote + reply;
   if (channel === 'tg' && reply) {
