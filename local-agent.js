@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.8.1';
+const VERSION = '1.8.2';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -397,13 +397,24 @@ function restartSelf() {
   const args = process.argv.slice(2);
   const isWin = process.platform === 'win32';
   if (isWin) {
-    // open a fresh console window for the new version, then close this one
+    // spawn the new version fully detached in its own console, then leave quietly.
+    // no cmd/start indirection (it mangled paths with spaces) and no taskkill of the
+    // parent console (it killed the new process with it).
+    let child = null;
     try {
-      require('child_process').spawn('cmd.exe', ['/c', 'start', '"Instinct Local Agent"', process.execPath, SELF].concat(args), { cwd: __dirname, detached: true, stdio: 'ignore', env: process.env }).unref();
-    } catch (e) { log('restart spawn failed: ' + e.message); }
-    const parent = process.ppid;
+      child = require('child_process').spawn(process.execPath, [SELF].concat(args), { cwd: __dirname, detached: true, stdio: 'ignore', env: process.env, windowsHide: false });
+      child.unref();
+      log('respawned detached pid ' + child.pid);
+      try { fs.writeFileSync(path.join(__dirname, 'agent.pid'), String(child.pid)); } catch (e) {}
+    } catch (e) {
+      log('restart spawn failed: ' + e.message);
+      console.error('restart spawn failed: ' + e.message);
+      return;
+    }
     setTimeout(function () {
-      try { require('child_process').execFile('cmd.exe', ['/c', 'ping', '-n', '3', '127.0.0.1', '>nul', '&', 'taskkill', '/f', '/pid', String(parent)]); } catch (e) {}
+      let alive = true;
+      try { process.kill(child.pid, 0); } catch (e) { alive = false; }
+      if (!alive) { log('new process died right after spawn, keeping the old one running'); console.error('respawn died, staying up'); return; }
       process.exit(0);
     }, 1500);
     return;
