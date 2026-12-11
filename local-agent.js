@@ -7,7 +7,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const zlib = require('zlib');
 
-const VERSION = '1.9.8';
+const VERSION = '1.9.9';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
