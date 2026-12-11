@@ -70,8 +70,15 @@ module.exports = function registerAgent(app, deps) {
     if (!r.rows.length) return res.json({ ok: false });
     const t = r.rows[0];
     const body = 'الأمر: ' + t.command + '\nالنتيجة: ' + (Number(exit_code) === 0 ? 'نجح' : 'فشل (' + exit_code + ')') + '\n\n' + (String(stdout || '').slice(0, 1500) || '(مفيش مخرج)') + (String(stderr || '').trim() ? '\n\nأخطاء:\n' + String(stderr).slice(0, 800) : '');
-    try { await tgSend(t.chat_id, body); } catch (e) { console.error('agent result send', e.message); }
-    res.json({ ok: true });
+    try {
+      await pool.query("INSERT INTO tg_messages(chat_id,role,content) VALUES($1,'assistant',$2)", [String(t.chat_id), body]);
+    } catch (e) { console.error('agent result store', e.message); }
+    try { await tgSend(t.chat_id, body); }
+    catch (e) {
+      console.error('agent result send failed', e.message);
+      try { await pool.query("INSERT INTO tg_messages(chat_id,role,content) VALUES($1,'assistant',$2)", [String(t.chat_id), '(الإرسال لتليجرام فشل: ' + String(e.message || e).slice(0, 120) + ')']); } catch (e2) {}
+    }
+    res.json({ ok: true, stored: true });
   });
   return { ready, register, online, queue, approve, stopAll, pending };
 };
