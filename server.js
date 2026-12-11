@@ -1967,6 +1967,18 @@ app.post('/admin/run', (req, res) => {
   return res.json({ ok: true, chatId: chatId, extraSources: srcList.length });
 });
 let adminSaySeq = 0;
+app.post('/admin/agent-resend', async (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  try {
+    const r = await pool.query("SELECT id,name,bytes FROM agent_files WHERE direction='out' ORDER BY id DESC LIMIT 1");
+    if (!r.rows.length) return res.status(404).json({ error: 'no file' });
+    const chatId = String((req.body && req.body.chatId) || '1956452819');
+    const buf = Buffer.from(r.rows[0].bytes);
+    await tgSendPhoto(chatId, buf, 'image/png', 'سكرين شوت من جهازك (@cushot)');
+    return res.json({ ok: true, sent: true, name: r.rows[0].name, bytes: buf.length });
+  } catch (e) { return res.json({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); }
+});
 app.post('/admin/say', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
