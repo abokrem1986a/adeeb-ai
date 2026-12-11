@@ -2022,6 +2022,19 @@ function codeFileFor(reply) {
   const note = 'الكود كامل في الملف ده: ' + name + ' (' + lines + ' سطر).';
   return { buf: Buffer.from(code + '\n', 'utf8'), name: name, note: note, prose: prose };
 }
+const AGENT_CMD_WORDS = ['python','python3','py','node','npm','pip','pip3','git','dir','ls','cd','echo','ipconfig','ping','curl','whoami','tasklist','systeminfo','ver','where','type','cat','powershell','cmd','java','javac','gcc','ffmpeg','code','notepad','calc','explorer','mkdir','copy','move','findstr','tree','hostname','set','path','wmic','chkdsk','netstat','nslookup','tracert','docker','adb','pyinstaller'];
+function agentRunIntent(text) {
+  const t = String(text || '').trim();
+  if (!t || t.length > 300) return '';
+  if (t.startsWith('/')) return '';
+  const m = t.match(/^(?:شغل|شغّل|نفذ|نفّذ|جرب|جرّب|اختبر|اعمل|نفذلي|شغلهالي|run|execute|exec)\s+(.+)$/i);
+  if (!m) return '';
+  const rest = m[1].trim().replace(/^[«"'`]+|[»"'`]+$/g, '');
+  if (!rest) return '';
+  const first = rest.split(/\s+/)[0].toLowerCase().replace(/^[.\\/]+/, '');
+  if (!AGENT_CMD_WORDS.includes(first)) return '';
+  return rest;
+}
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
   if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put)\b/i.test(cmd0)) {
@@ -2069,6 +2082,22 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       }
     } catch (e) {
       return send(userId, 'مشكلة في أوامر الوكيل: ' + String(e.message || e).slice(0, 120));
+    }
+  }
+  const cmd1 = String(rawText || '').trim();
+  if (channel === 'tg' && cmd1 && !cmd1.startsWith('/')) {
+    const runCmd = agentRunIntent(cmd1);
+    if (runCmd) {
+      try {
+        const on = await agentBridge.online();
+        if (!on) return send(userId, 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل بجهازك. شغّل الوكيل على الكمبيوتر الأول، وبعدها هانفذ الأمر وأجيبلك النتيجة الحقيقية.');
+        const need = /\b(rm|del|format|install|apt|npm i|pip install|shutdown)\b/i.test(runCmd);
+        const q = await agentBridge.queue(userId, runCmd, need);
+        if (q.error === 'offline') return send(userId, 'الوكيل مش متصل، الأمر ماتنفذش.');
+        return send(userId, need ? 'الأمر محتاج موافقتك قبل التنفيذ:\n' + runCmd + '\n\nللموافقة: /approve ' + q.id : 'بنفذ على جهازك دلوقتي: ' + runCmd + '\nهبعتلك المخرَج الحقيقي هنا أول ما يرجع.');
+      } catch (e) {
+        return send(userId, 'مشكلة في تشغيل الأمر على الجهاز: ' + String(e.message || e).slice(0, 120));
+      }
     }
   }
   const cmd = String(rawText || '').trim();
