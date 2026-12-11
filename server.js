@@ -8,6 +8,7 @@ app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+let lastModelUsed = '';
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-2.1';
 const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
 const TTS_PROMPT = process.env.GEMINI_TTS_PROMPT || "You are a warm Egyptian woman in her late twenties, on the phone with a close friend, smiling while you talk. Speak natural Cairene Egyptian colloquial Arabic at a slightly slower, unhurried pace. Keep the rhythm of real speech: short natural pauses where a person would breathe, soft sentence endings, and no classical or MSA pronunciation of dialect words. Do not sound like an announcer, a narrator, or a text-to-speech engine. Say this:\n";
@@ -187,6 +188,7 @@ async function callGemini(system, history, attach, useSearch, modelName) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok && useSearch) return callGemini(system, history, attach, false, modelName);
   if (!r.ok) { const e = new Error((j.error && j.error.message) || 'gemini error'); e.status = r.status; throw e; }
+  try { lastModelUsed = String(j.modelVersion || modelName || MODEL); } catch (e) {}
   const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
   let text = parts ? parts.map(p => p.text || '').join('') : '';
   if (!text) throw new Error('EMPTY');
@@ -234,6 +236,7 @@ async function callOpenRouter(system, history, model) {
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error((j.error && j.error.message) || 'openrouter error'); e.status = r.status; throw e; }
+  try { lastModelUsed = String(j.model || model || OPENROUTER_MODEL); } catch (e) {}
   const txt = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
   if (!txt) throw new Error('EMPTY');
   return String(txt).trim();
@@ -2136,14 +2139,19 @@ function agentRunIntent(text) {
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
-  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put)\b/i.test(cmd0)) {
+  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version)\b/i.test(cmd0)) {
     try {
-      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put)\b\s*([\s\S]*)$/i);
+      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version)\b\s*([\s\S]*)$/i);
       const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
       if (v === 'addagent') {
         const tok = require('crypto').randomBytes(24).toString('hex');
         const a = await agentBridge.register(arg || 'pc', tok, userId);
         return send(userId, 'الوكيل اتسجل: ' + a.machine + ' (id ' + a.id + ')\nالتوكن ده بيظهر مرة واحدة بس، حطه في تشغيل الوكيل:\n' + tok);
+      }
+      if (v === 'about' || v === 'version') {
+        let ag = null;
+        try { ag = await agentBridge.online(String(userId)); } catch (e) {}
+        return send(userId, 'أديب AI\nالموديل اللي رد آخر مرة: ' + (lastModelUsed || MODEL) + '\nالموديل الأساسي في الإعدادات: ' + MODEL + '\nالوكيل: ' + (ag ? (ag.machine + ' — نسخة ' + (ag.version || 'غير معروفة')) : 'مش متصل'));
       }
       if (v === 'agent') {
         const a = await agentBridge.online();
@@ -2184,7 +2192,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     }
   }
   const cmd1 = String(rawText || '').trim();
-  if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put)\b/i.test(cmd1)) {
+  if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version)\b/i.test(cmd1)) {
     const scriptAsk = agentScriptIntent(cmd1);
     if (scriptAsk) {
       try {
@@ -2493,6 +2501,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
   }
   if (modelNote) reply = modelNote + reply;
+  if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
   if (reply && degenScore(reply) >= 6) {
     console.log('degen detected', uid, degenScore(reply), reply.length);
     try {
