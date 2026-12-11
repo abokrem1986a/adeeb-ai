@@ -123,7 +123,7 @@ process.on('uncaughtException', e => console.error('uncaughtException', (e && e.
 app.use('/api', (req, res, next) => {
   dbReady.then(() => next()).catch(e => { console.error('db not ready', e.message); res.status(503).json({ error: 'الخدمة بتقوم دلوقتي، جرب بعد لحظة' }); });
 });
-app.get('/api/config', (req, res) => res.json({ brand: BRAND, model: MODEL, agents: Object.fromEntries(Object.entries(AGENTS).map(([k, v]) => [k, { name: v.name, icon: v.icon, desc: v.desc }])) }));
+app.get('/api/config', (req, res) => res.json({ brand: BRAND, model: MODEL, keys_live: liveKeys().length, keys_total: KEY_STATE.length, agents: Object.fromEntries(Object.entries(AGENTS).map(([k, v]) => [k, { name: v.name, icon: v.icon, desc: v.desc }])) }));
 app.post('/api/signup', wrap(async (req, res) => {
   if (limit('su' + req.ip, 10, 3600e3)) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
   const { name, email, password } = req.body || {};
@@ -170,9 +170,17 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   await pool.query('DELETE FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
 }));
+const GEMINI_KEYS = String(process.env.GEMINI_KEYS || process.env.GEMINI_API_KEY || '').split(/[,\s]+/).filter(Boolean);
+const KEY_STATE = GEMINI_KEYS.map(k => ({ key: k, deadUntil: 0, hits: 0 }));
+let lastKeyUsed = '';
+function keyLabel(k) { return k ? (k.slice(0, 6) + '…' + k.slice(-4)) : 'none'; }
+function liveKeys() { const now = Date.now(); return KEY_STATE.filter(x => x.deadUntil <= now); }
+function nextKey() { const live = liveKeys(); if (!live.length) return null; live.sort((a, b) => a.hits - b.hits); return live[0]; }
+
 async function callGemini(system, history, attach, useSearch, modelName, opts) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('NO_KEY');
+  const slot = nextKey();
+  if (!slot) throw new Error('NO_KEY');
+  const key = slot.key;
   const contents = history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
   if (attach && attach.data && contents.length) {
     contents[contents.length - 1].parts.unshift({ inline_data: { mime_type: attach.mime, data: attach.data } });
@@ -190,7 +198,22 @@ async function callGemini(system, history, attach, useSearch, modelName, opts) {
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok && useSearch) return callGemini(system, history, attach, false, modelName);
-  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'gemini error'); e.status = r.status; throw e; }
+  if (!r.ok) {
+    if (r.status === 429) {
+      const det = (j && j.error && Array.isArray(j.error.details)) ? j.error.details.find(d => d && d.retryDelay) : null;
+      const secs = det ? (parseInt(String(det.retryDelay), 10) || 60) : 60;
+      slot.deadUntil = Date.now() + Math.min(Math.max(secs, 30), 3600) * 1000;
+      console.error('gemini key exhausted', keyLabel(slot.key), 'for', secs + 's');
+      if (liveKeys().length) return callGemini(system, history, attach, useSearch, modelName, opts);
+      const e2 = new Error('كل مفاتيح جوجل خلصت حصتها دلوقتي');
+      e2.status = 429;
+      throw e2;
+    }
+    const e = new Error((j.error && j.error.message) || 'gemini error');
+    e.status = r.status;
+    throw e;
+  }
+  slot.hits += 1; lastKeyUsed = keyLabel(slot.key);
   try { lastModelUsed = String(j.modelVersion || modelName || MODEL); } catch (e) {}
   const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
   let text = parts ? parts.map(p => p.text || '').join('') : '';
@@ -2642,7 +2665,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'جوجل وصل حده المسموح دلوقتي، ومش هرد بموديل أضعف. جرب بعد شوية.' : 'جوجل مشغول دلوقتي ومش هرد بموديل أضعف عشان ما أقولش حاجة مش حقيقية. جرب تاني بعد لحظة.');
   }
   if (modelNote) reply = modelNote + reply;
-  if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
+  if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL) + (lastKeyUsed ? ' — مفتاح ' + lastKeyUsed : '');
   if (reply && degenScore(reply) >= 6) {
     console.log('degen detected', uid, degenScore(reply), reply.length);
     try {
