@@ -1891,6 +1891,18 @@ app.post('/admin/say', (req, res) => {
     .then(() => res.json({ ok: true, ms: Date.now() - t0, sent: sent }))
     .catch(e => res.json({ ok: false, ms: Date.now() - t0, error: String((e && e.message) || e).slice(0, 200), sent: sent }));
 });
+app.get('/admin/gemini-models', async (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return res.status(500).json({ error: 'no key' });
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=' + key);
+    const j = await r.json();
+    if (!j.models) return res.status(502).json({ error: String(j.error && j.error.message || 'bad response').slice(0, 200) });
+    return res.json({ count: j.models.length, models: j.models.map(m => ({ id: String(m.name || '').replace('models/', ''), methods: m.supportedGenerationMethods || [] })) });
+  } catch (e) { return res.status(500).json({ error: String(e.message || e).slice(0, 200) }); }
+});
 app.get('/admin/agents', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
