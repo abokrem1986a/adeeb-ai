@@ -2614,6 +2614,12 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     reply = reply.replace(/^[ \t]*الموديل:.*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
     if (lastModelUsed && lastModelUsed !== MODEL) reply = '⚠️ رديت من موديل بديل لأن جوجل كان مشغول.\n\n' + reply;
     reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
+    try {
+      const ag = await agentBridge.online(String(uid));
+      const when = ag && ag.last_seen ? new Date(ag.last_seen).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) : '';
+      const fresh = ag && ag.last_seen && (Date.now() - new Date(ag.last_seen).getTime() < 45000);
+      reply = reply + '\nالوكيل: ' + (fresh ? 'متصل — نسخة ' + (ag.version || 'غير معروفة') + ' — آخر ظهور ' + when : 'مش متصل' + (when ? ' — آخر ظهور ' + when : ''));
+    } catch (e) {}
   }
   if (reply && degenScore(reply) >= 6) {
     console.log('degen detected', uid, degenScore(reply), reply.length);

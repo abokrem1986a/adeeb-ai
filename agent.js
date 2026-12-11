@@ -289,6 +289,16 @@ module.exports = function registerAgent(app, deps) {
     return { ok: true, id: ins.rows[0].id, task: q.id };
   }
 
+  app.get('/admin/agent-file', async (req, res) => {
+    const want = process.env.ADMIN_TOKEN || '';
+    if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+    await ready;
+    const r = await pool.query("SELECT id,name,bytes FROM agent_files WHERE direction='out' ORDER BY id DESC LIMIT 1");
+    if (!r.rows.length) return res.sendStatus(404);
+    res.setHeader('content-type', 'application/octet-stream');
+    res.setHeader('x-file-name', encodeURIComponent(String(r.rows[0].name || 'file')));
+    return res.send(Buffer.from(r.rows[0].bytes));
+  });
   app.post('/admin/agent-bundle', async (req, res) => {
     const want = process.env.ADMIN_TOKEN || '';
     if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
