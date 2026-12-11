@@ -1959,8 +1959,18 @@ app.post('/admin/agent-task', (req, res) => {
   const command = String((req.body && req.body.command) || '').slice(0, 2000);
   const agentId = Number((req.body && req.body.agentId) || 0);
   const need = Boolean(req.body && req.body.needApproval);
+  const note = String((req.body && req.body.note) || '').slice(0, 900);
   if (!/^-?[0-9]{5,20}$/.test(chatId) || !command || !agentId) return res.status(400).json({ error: 'bad input' });
-  agentBridge.queue(chatId, command, need, agentId).then(r => res.json(r)).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+  agentBridge.queue(chatId, command, need, agentId).then(async r => {
+    let prompted = false;
+    if (need && r && r.id) {
+      try {
+        await tgApi('sendMessage', { chat_id: chatId, text: 'محتاج موافقتك قبل ما أنفذ على جهازك:\n' + (note || command.slice(0, 900)) + '\n\nدوس ✅ موافق وأنا أبدأ فورا.', reply_markup: { inline_keyboard: [[{ text: '✅ موافق', callback_data: 'agok:' + r.id }, { text: '❌ إلغاء', callback_data: 'agno:' + r.id }]] } });
+        prompted = true;
+      } catch (e) { console.error('approve prompt', e.message); }
+    }
+    res.json({ ...r, prompted: prompted });
+  }).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
 });
 app.post('/admin/agent-put', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
@@ -4174,6 +4184,15 @@ app.post('/tg-webhook', (req, res) => {
         return withTimeout(tgAction(cid, data.startsWith('act:') ? data.slice(4) : 'menu'), 25000, 'action');
       }
       if (await withTimeout(flowHooks.callback(cid, data), 20000, 'flow cb')) return;
+      if (data.startsWith('agok:') || data.startsWith('agno:')) {
+        const tid = Number(data.slice(5));
+        if (data.startsWith('agok:')) {
+          const ok = await agentBridge.approve(tid);
+          return tgSend(cid, ok ? 'اتوافق على الأمر رقم ' + ok.id + ' وبيتنفذ دلوقتي على جهازك.' : 'مفيش أمر مستني موافقة بالرقم ده.');
+        }
+        const cx = await agentBridge.cancel(tid);
+        return tgSend(cid, cx ? 'اتلغى الأمر رقم ' + cx.id + '.' : 'مفيش أمر بالرقم ده.');
+      }
       if (data === 'models') {
         const row = (await pool.query('SELECT model FROM tg_users WHERE chat_id=$1', [cid])).rows[0];
         return tgSendModelMenu(cid, row && row.model);
