@@ -503,6 +503,7 @@ async function post(p, body) {
     try {
       const { task } = await post('/api/agent/poll', {});
       watchdog.confirm();
+      if (!connected) { try { await post('/api/agent/heartbeat', { version: VERSION }); } catch (e) {} }
       if (!connected) {
         connected = true;
         try { process.title = 'Instinct Local Agent - متصل'; } catch (e) {}
