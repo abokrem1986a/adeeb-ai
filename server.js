@@ -1102,7 +1102,7 @@ async function reviewRun(kind, body, sources) {
     'المخرج المطلوب مراجعته:\n' + String(body).slice(0, 6000) + '\n\n' +
     'راجع المخرج وقارنه بالمصادر. طلّع JSON بالشكل ده بالحرف:\n' +
     '{"confidence":"high|medium|low","summary":"سطر واحد","proven":[{"claim":"...","source":"[رقم] لينك"}],"unproven":[{"claim":"...","why":"...","report_value":"...","source_value":"...","report_source":"[رقم]","source_source":"[رقم]"}],"contradictions":[{"report_value":"...","report_source":"[رقم]","source_value":"...","source_source":"[رقم]"}]}\n' +
-    'قواعد: (1) أي رقم أو إصدار أو سعر أو تاريخ في المخرج لازم يطابق حرفيًا نفس الرقم في مصدر مرفق، وإلا فهو unproven. (2) لو رقم في المخرج يخالف رقم في مصدر: حطه في contradictions واكتب القيمتين ورقم كل مصدر. (3) لو مفيش مصادر: أي claim محتاج مصدر خارجي يتحط unproven بسبب «مفيش مصدر مرفق»، والثقة متبقاش high. (4) ممنوع تزويد أي معلومة مش في المخرج. (5) proven لازم يكون فيه رقم مصدر أو لينك. (6) ارجع كل التعارضات الداخلية اللي تلاقيها في نفس الرد، مش واحد بس: كل حقيقة اتقالت بقيمتين مختلفتين لازم تتحط في internal لوحدها، و where_a و where_b لازم يكونوا نص جملتين مختلفتين فعلاً زي ما هما في المخرج (ممنوع تحط نفس الجملة في الاتنين؛ لو الجملة واحدة يبقى مفيش تعارض ومتحطهاش). (6ب) لو مفيش مصادر مرفقة: ما تحطش لينكات ولا أسامي أدوات ولا لينكات مواقع في unproven؛ ركز على الأرقام والتواريخ والادعاءات المادية اللي محتاجة مصدر. (6ج) قارن المخرج بنفسه كمان: لو نفس الحقيقة اتقالت بقيمتين مختلفتين في مكانين (نفس الإصدار أو السعر أو العدد بقيمتين)، حطها في internal بالشكل {"fact":"...","value_a":"...","where_a":"نص الجملة زي ما هي","value_b":"...","where_b":"نص الجملة زي ما هي"}، واعتبر القيمتين غير مثبتين لحد ما المصادر تحسم، والثقة متبقاش high.';
+    'قواعد: (1) أي رقم أو إصدار أو سعر أو تاريخ في المخرج لازم يطابق حرفيًا نفس الرقم في مصدر مرفق، وإلا فهو unproven. (2) لو رقم في المخرج يخالف رقم في مصدر: حطه في contradictions واكتب القيمتين ورقم كل مصدر. (2ب) لو مصدرين مرفوعين بيتناقضوا في نفس الحقيقة (زي رقم إصدار حالي أو سعر أو تاريخ)، ما تعتبرهاش proven حتى لو المخرج موافق واحد منهم: حطها في contradictions بالقيمتين ورقم كل مصدر. (3) لو مفيش مصادر: أي claim محتاج مصدر خارجي يتحط unproven بسبب «مفيش مصدر مرفق»، والثقة متبقاش high. (4) ممنوع تزويد أي معلومة مش في المخرج. (5) proven لازم يكون فيه رقم مصدر أو لينك. (6) ارجع كل التعارضات الداخلية اللي تلاقيها في نفس الرد، مش واحد بس: كل حقيقة اتقالت بقيمتين مختلفتين لازم تتحط في internal لوحدها، و where_a و where_b لازم يكونوا نص جملتين مختلفتين فعلاً زي ما هما في المخرج (ممنوع تحط نفس الجملة في الاتنين؛ لو الجملة واحدة يبقى مفيش تعارض ومتحطهاش). (6ب) لو مفيش مصادر مرفقة: ما تحطش لينكات ولا أسامي أدوات ولا لينكات مواقع في unproven؛ ركز على الأرقام والتواريخ والادعاءات المادية اللي محتاجة مصدر. (6ج) قارن المخرج بنفسه كمان: لو نفس الحقيقة اتقالت بقيمتين مختلفتين في مكانين (نفس الإصدار أو السعر أو العدد بقيمتين)، حطها في internal بالشكل {"fact":"...","value_a":"...","where_a":"نص الجملة زي ما هي","value_b":"...","where_b":"نص الجملة زي ما هي"}، واعتبر القيمتين غير مثبتين لحد ما المصادر تحسم، والثقة متبقاش high.';
   let obj = null;
   for (let i = 0; i < 2 && !obj; i++) {
     let txt = '';
@@ -1170,9 +1170,7 @@ async function deepResearchV2(topic, opts) {
   const plan = await researchPlan(topic);
   const queries = plan.queries, sections = plan.sections;
   console.log('research queries', queries.length, 'sections', sections.length);
-  const collected = await researchCollect(topic, queries, note);
-  const { sources, trace, officialCount, communityCount } = collected;
-  let corpus = collected.corpus;
+  const { sources, corpus, trace, officialCount, communityCount } = await researchCollect(topic, queries, note);
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   if (Array.isArray(o.extraSources) && o.extraSources.length) {
     let extraBlock = '';
