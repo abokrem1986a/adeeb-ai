@@ -1948,7 +1948,11 @@ app.get('/admin/last', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
   const n = Math.min(Number(req.query.n) || 3, 10);
-  pool.query('SELECT chat_id, role, content, created_at FROM tg_messages ORDER BY id DESC LIMIT $1', [n]).then(r => {
+  const chatId = String(req.query.chatId || '').trim();
+  const q = chatId
+    ? pool.query('SELECT chat_id, role, content, created_at FROM tg_messages WHERE chat_id=$2 ORDER BY id DESC LIMIT $1', [n, chatId])
+    : pool.query('SELECT chat_id, role, content, created_at FROM tg_messages ORDER BY id DESC LIMIT $1', [n]);
+  q.then(r => {
     return res.json({ rows: r.rows.map(x => ({ chat: String(x.chat_id), role: x.role, at: x.created_at, len: String(x.content || '').length, content: String(x.content || '') })) });
   }).catch(e => { console.error('admin last', e.message); return res.status(500).json({ error: 'db' }); });
 });
@@ -2094,8 +2098,17 @@ app.post('/admin/agent-task', (req, res) => {
   const agentId = Number((req.body && req.body.agentId) || 0);
   const need = Boolean(req.body && req.body.needApproval);
   const note = String((req.body && req.body.note) || '').slice(0, 900);
+  const ts = Number((req.body && req.body.ts) || 0);
+  const sig = String((req.body && req.body.sig) || '');
   if (!/^-?[0-9]{5,20}$/.test(chatId) || !command || !agentId) return res.status(400).json({ error: 'bad input' });
-  agentBridge.queue(chatId, command, need, agentId).then(async r => {
+  if (ts || sig) {
+    const fresh = Math.abs(Date.now() - ts) < 120000;
+    const want2 = crypto.createHmac('sha256', want).update(chatId + '|' + command + '|' + ts).digest('hex');
+    if (!fresh || sig !== want2) return res.status(403).json({ error: 'bad signature' });
+  } else if (process.env.ADMIN_REQUIRE_HMAC === '1') {
+    return res.status(403).json({ error: 'signature required' });
+  }
+  agentBridge.queue(chatId, command, need, agentId, 'admin').then(async r => {
     let prompted = false;
     if (need && r && r.id) {
       try {

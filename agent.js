@@ -10,6 +10,7 @@ module.exports = function registerAgent(app, deps) {
     CREATE TABLE IF NOT EXISTS agent_tasks (
       id SERIAL PRIMARY KEY, agent_id INT REFERENCES agents(id) ON DELETE CASCADE,
       chat_id TEXT NOT NULL, command TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'awaiting_approval',
+      source TEXT DEFAULT 'user',
       stdout TEXT, stderr TEXT, exit_code INT, created_at TIMESTAMPTZ DEFAULT now(),
       started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ);
     ALTER TABLE agents ADD COLUMN IF NOT EXISTS owner_chat TEXT;
@@ -75,7 +76,7 @@ module.exports = function registerAgent(app, deps) {
     return process.env.OWNER_CHAT_ID ? String(process.env.OWNER_CHAT_ID) : null;
   }
 
-  async function queue(chatId, command, needApproval, agentId) {
+  async function queue(chatId, command, needApproval, agentId, source) {
     await ready;
     let a;
     if (agentId) {
@@ -86,7 +87,8 @@ module.exports = function registerAgent(app, deps) {
     }
     if (!a) return { error: 'offline' };
     const st = needApproval ? 'awaiting_approval' : 'queued';
-    const r = await pool.query('INSERT INTO agent_tasks(agent_id,chat_id,command,status) VALUES($1,$2,$3,$4) RETURNING id,command,status', [a.id, String(chatId), String(command).slice(0,2000), st]);
+    try { await pool.query('ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS source TEXT'); } catch (e) {}
+    const r = await pool.query('INSERT INTO agent_tasks(agent_id,chat_id,command,status,source) VALUES($1,$2,$3,$4,$5) RETURNING id,command,status,source', [a.id, String(chatId), String(command).slice(0,2000), st, String(source || 'user').slice(0, 20)]);
     return r.rows[0];
   }
   async function approve(id) {

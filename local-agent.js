@@ -12,16 +12,26 @@ const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
 const DIR = path.resolve(arg('dir', './work'));
-const DANGER = /\b(rm|rmdir|del|erase|format|mkfs|shutdown|reg\s+delete|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget)\b/i;
+const DANGER = /\b(rm|rmdir|rd|del|erase|remove-item|ri|format|format-volume|clear-disk|mkfs|shutdown|stop-computer|restart-computer|set-executionpolicy|reg\s+(delete|add)|net\s+user|icacls|takeown|wsl|invoke-expression|iex|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget)\b/i;
 
 if (!BASE || !TOKEN) { console.error('Missing --url or --token'); process.exit(1); }
 
 const TMPDIR_W = path.join(path.resolve(arg('dir', './work')), '.tmp');
 const LOGFILE = path.join(__dirname, 'agent-log.txt');
 let logBroken = false;
+function scrubSecrets(line) {
+  return String(line || '')
+    .replace(/ghp_[A-Za-z0-9]{20,}/g, '[secret]')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[secret]')
+    .replace(/AQ\.[0-9A-Za-z_-]{15,}/g, '[secret]')
+    .replace(/(--token\s+)("[^"]*"|'[^']*'|\S+)/gi, '$1[secret]')
+    .replace(/(x-agent-token['":\s]+)[A-Za-z0-9._-]{12,}/gi, '$1[secret]')
+    .replace(/[A-Za-z0-9+/=]{60,}/g, '[blob]');
+}
+
 function log(line) {
   if (logBroken) return;
-  try { fs.appendFileSync(LOGFILE, new Date().toISOString() + ' ' + line + '\n'); }
+  try { fs.appendFileSync(LOGFILE, new Date().toISOString() + ' ' + scrubSecrets(line) + '\n'); }
   catch (e) { logBroken = true; console.error('(log disabled: ' + e.message + ')'); }
 }
 
