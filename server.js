@@ -2136,7 +2136,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       }
       if (v === 'agent') {
         const a = await agentBridge.online();
-        return send(userId, a ? 'الوكيل متصل: ' + a.machine + '\nآخر ظهور: ' + new Date(a.last_seen).toLocaleString('ar-EG') : 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل.');
+        return send(userId, a ? 'الوكيل متصل: ' + a.machine + '\nالنسخة: ' + (a.version || 'غير معروفة') + '\nآخر ظهور: ' + new Date(a.last_seen).toLocaleString('ar-EG') : 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل.');
       }
       if (v === 'run') {
         if (!arg) return send(userId, 'اكتب الأمر بعد /run');

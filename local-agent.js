@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -32,15 +32,20 @@ const LOCK = path.join(__dirname, 'agent.pid');
     let alive = false;
     try { process.kill(old, 0); alive = true; } catch (e) { alive = false; }
     if (alive) {
-      console.log('Another copy is already running (pid ' + old + ').');
-      console.log('This window will close now. The agent keeps running in the other window.');
-      if (process.platform === 'win32') {
-        const parent = process.ppid;
-        setTimeout(function () {
-          try { require('child_process').execFile('cmd.exe', ['/c', 'ping', '-n', '3', '127.0.0.1', '>nul', '&', 'taskkill', '/f', '/pid', String(parent)]); } catch (e) {}
-          process.exit(0);
-        }, 1200);
-      } else { process.exit(0); }
+      console.log('Replacing an older copy of the agent (pid ' + old + ')...');
+      try { log('replacing stale pid ' + old); } catch (e) {}
+      try {
+        if (process.platform === 'win32') require('child_process').execFileSync('taskkill', ['/f', '/pid', String(old)], { stdio: 'ignore' });
+        else process.kill(old, 'SIGKILL');
+      } catch (e) { console.log('could not stop the old copy: ' + e.message); }
+      try { fs.unlinkSync(LOCK); } catch (e) {}
+      const t0 = Date.now();
+      while (Date.now() - t0 < 3000) {
+        let still = true;
+        try { process.kill(old, 0); } catch (e) { still = false; }
+        if (!still) break;
+      }
+      console.log('Older copy stopped. Starting the new one.');
     }
   }
   try { fs.writeFileSync(LOCK, String(process.pid)); } catch (e) { console.error('(lock not written: ' + e.message + ')'); }
@@ -516,7 +521,7 @@ async function post(p, body) {
           const nm = sp > 0 ? rest.slice(sp + 1) : '';
           const out = await getFile(fid, nm);
           await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
-        } else if (tc === '@self') {
+        } else if (tc === '@self' || tc === 'self' || tc === '/self' || tc === 'self@') {
           let txt = '';
           try { txt = selfInfo(); } catch (e) { txt = 'SELF FAILED: ' + e.message; }
           await post('/api/agent/result', { id: task.id, stdout: txt, stderr: '', exit_code: 0, hostname: os.hostname() });

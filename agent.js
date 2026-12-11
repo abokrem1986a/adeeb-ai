@@ -52,7 +52,8 @@ module.exports = function registerAgent(app, deps) {
   }
   async function list() {
     await ready;
-    const r = await pool.query("SELECT id,machine,owner_chat,last_seen,(last_seen > now() - interval '45 seconds') AS connected FROM agents ORDER BY id");
+    await pool.query('ALTER TABLE agents ADD COLUMN IF NOT EXISTS version TEXT');
+    const r = await pool.query("SELECT id,machine,owner_chat,version,last_seen,(last_seen > now() - interval '45 seconds') AS connected FROM agents ORDER BY id");
     return r.rows;
   }
   async function remove(id) {
@@ -162,7 +163,9 @@ module.exports = function registerAgent(app, deps) {
   });
   app.post('/api/agent/heartbeat', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
-    return res.json({ ok: true, version: String((req.body && req.body.version) || '') });
+    const v = String((req.body && req.body.version) || '').slice(0, 40);
+    try { await pool.query('ALTER TABLE agents ADD COLUMN IF NOT EXISTS version TEXT'); await pool.query('UPDATE agents SET version=$2 WHERE id=$1', [a.id, v]); } catch (e) {}
+    return res.json({ ok: true, version: v });
   });
   app.post('/api/agent/report', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
