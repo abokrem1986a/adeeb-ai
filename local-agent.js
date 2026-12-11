@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.9.4';
+const VERSION = '1.9.5';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -182,11 +182,15 @@ function cuInstall() {
   return new Promise(resolve => {
     const isWin = process.platform === 'win32';
     const list = CU_PKGS.join(' ');
-    const npmPath = isWin ? path.join(path.dirname(process.execPath), 'npm.cmd') : 'npm';
-    const line = '"' + npmPath + '" install --no-audit --no-fund --no-save --no-package-lock --loglevel=error --prefix "' + __dirname + '" ' + list;
+    const nodeDir = path.dirname(process.execPath);
+    const npmCli = path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const flags = ['install', '--no-audit', '--no-fund', '--no-save', '--no-package-lock', '--loglevel=error', '--prefix', __dirname].concat(CU_PKGS);
     let exe, args;
-    if (isWin) { exe = 'cmd.exe'; args = ['/d', '/s', '/c', line]; }
-    else { exe = 'npm'; args = ['install', '--no-audit', '--no-fund', '--loglevel=error', '--prefix', __dirname].concat(CU_PKGS); }
+    // run npm's cli through node itself: no cmd.exe quoting games with paths that have spaces
+    if (isWin && fs.existsSync(npmCli)) { exe = process.execPath; args = [npmCli].concat(flags); }
+    else if (isWin) { exe = 'cmd.exe'; args = ['/d', '/s', '/c', 'npm ' + flags.join(' ')]; }
+    else { exe = 'npm'; args = flags; }
+    const line = exe + ' ' + args.join(' ');
     log('cu install: ' + line);
     execFile(exe, args, { cwd: __dirname, timeout: 600000, maxBuffer: 8 * 1024 * 1024, env: childEnv(), windowsHide: true }, (err, stdout, stderr) => {
       resolve({ ok: !err, out: String(stdout || '').slice(-1200), err: String(stderr || '').slice(-1200) + (err ? ' ' + String(err.message || '') : '') });
