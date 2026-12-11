@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.9.1';
+const VERSION = '1.9.3';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -165,7 +165,7 @@ async function sendReport(connected) {
 // ===================== Computer Use (CU) — vision + real input =====================
 const CU_DIR = path.join(DIR, '.cu');
 const CU_PS1 = path.join(CU_DIR, 'cu.ps1');
-const CU_PS = "param([string]$Op='shot',[int]$X=0,[int]$Y=0,[int]$X2=0,[int]$Y2=0,[string]$Text='',[string]$Key='',[int]$Amount=3,[string]$Target='',[string]$Out='')\n$ErrorActionPreference = 'Stop'\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\nAdd-Type -Namespace CU -Name N -MemberDefinition @'\n[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();\n[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);\n[DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, System.UIntPtr e);\n[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(System.IntPtr h);\n[DllImport(\"user32.dll\")] public static extern bool ShowWindow(System.IntPtr h, int c);\n[DllImport(\"user32.dll\")] public static extern System.IntPtr GetForegroundWindow();\n'@\n[CU.N]::SetProcessDPIAware() | Out-Null\n\nfunction DoShot($outPath) {\n  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n  $bmp = New-Object System.Drawing.Bitmap $vs.Width, $vs.Height\n  $g = [System.Drawing.Graphics]::FromImage($bmp)\n  $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size)\n  $maxW = 1440\n  $iw = [Math]::Min($maxW, $vs.Width)\n  $ih = [int][Math]::Round($vs.Height * $iw / $vs.Width)\n  $sm = New-Object System.Drawing.Bitmap $iw, $ih\n  $g2 = [System.Drawing.Graphics]::FromImage($sm)\n  $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic\n  $g2.DrawImage($bmp, 0, 0, $iw, $ih)\n  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }\n  $ep = New-Object System.Drawing.Imaging.EncoderParameters 1\n  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72\n  $sm.Save($outPath, $codec, $ep)\n  $g.Dispose(); $g2.Dispose(); $bmp.Dispose(); $sm.Dispose()\n  $fg = [CU.N]::GetForegroundWindow()\n  $sb = New-Object System.Text.StringBuilder 512\n  $null = [void][CU.N]::GetForegroundWindow()\n  $title = ''\n  try {\n    $p = Get-Process | Where-Object { $_.MainWindowHandle -eq $fg } | Select-Object -First 1\n    if ($p) { $title = $p.ProcessName + ' :: ' + $p.MainWindowTitle }\n  } catch {}\n  return \"$($vs.Width)x$($vs.Height)|$($iw)x$($ih)|$title\"\n}\n\nswitch ($Op) {\n  'shot' { DoShot $Out }\n  'move' { [CU.N]::SetCursorPos($X, $Y) | Out-Null; \"OK\" }\n  'click' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'dclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    1..2 | ForEach-Object {\n      [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 35\n      [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 80\n    }\n    \"OK\"\n  }\n  'rclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0008, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0010, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'drag' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 80\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    $steps = 14\n    for ($i = 1; $i -le $steps; $i++) {\n      $nx = [int]($X + ($X2 - $X) * $i / $steps)\n      $ny = [int]($Y + ($Y2 - $Y) * $i / $steps)\n      [CU.N]::SetCursorPos($nx, $ny) | Out-Null\n      Start-Sleep -Milliseconds 25\n    }\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'scroll' {\n    $d = -120 * $Amount\n    [CU.N]::mouse_event(0x0800, 0, 0, $d, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'type' {\n    Set-Clipboard -Value $Text\n    Start-Sleep -Milliseconds 180\n    [System.Windows.Forms.SendKeys]::SendWait('^v')\n    \"OK\"\n  }\n  'key' {\n    [System.Windows.Forms.SendKeys]::SendWait($Key)\n    \"OK\"\n  }\n  'focus' {\n    $p = Get-Process | Where-Object { $_.MainWindowTitle -and ($_.MainWindowTitle -match $Target -or $_.ProcessName -match $Target) } | Select-Object -First 1\n    if (-not $p) { \"NOTFOUND\" }\n    else {\n      [CU.N]::ShowWindow($p.MainWindowHandle, 9) | Out-Null\n      [CU.N]::SetForegroundWindow($p.MainWindowHandle) | Out-Null\n      \"OK|\" + $p.ProcessName + ' :: ' + $p.MainWindowTitle\n    }\n  }\n  'launch' {\n    $cands = @()\n    switch -Regex ($Target) {\n      '^(chrome|\u0643\u0631\u0648\u0645|\u062c\u0648\u062c\u0644 \u0643\u0631\u0648\u0645)$' { $cands = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\", \"$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe\") }\n      '^(edge|\u0625\u064a\u062f\u062c|\u0627\u062f\u062c|\u0627\u064a\u062f\u062c|msedge)$' { $cands = @(\"$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe\", \"${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe\") }\n      '^(explorer|\u0645\u0633\u062a\u0643\u0634\u0641)$' { $cands = @(\"C:\\Windows\\explorer.exe\") }\n      default { $cands = @() }\n    }\n    $exe = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1\n    if ($exe) { Start-Process -FilePath $exe; \"OK|$exe\" }\n    elseif ($Target -match '^(https?://|www\\.)') { Start-Process $Target; \"OK|$Target\" }\n    else { Start-Process $Target; \"OK|$Target\" }\n  }\n  'windows' {\n    (Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -First 30 | ForEach-Object { $_.ProcessName + ' :: ' + $_.MainWindowTitle }) -join \"`n\"\n  }\n  'info' {\n    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n    \"screen=$($vs.Width)x$($vs.Height) user=$env:USERNAME host=$env:COMPUTERNAME ps=$($PSVersionTable.PSVersion)\"\n  }\n  default { \"ERR unknown op $Op\" }\n}\n";
+const CU_PS = "param([string]$Op='shot',[int]$X=0,[int]$Y=0,[int]$X2=0,[int]$Y2=0,[string]$Text='',[string]$Key='',[int]$Amount=3,[string]$Target='',[string]$Out='')\n$ErrorActionPreference = 'Stop'\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\nAdd-Type -Namespace CU -Name N -MemberDefinition @'\n[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();\n[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);\n[DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, System.UIntPtr e);\n[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(System.IntPtr h);\n[DllImport(\"user32.dll\")] public static extern bool ShowWindow(System.IntPtr h, int c);\n[DllImport(\"user32.dll\")] public static extern System.IntPtr GetForegroundWindow();\n'@\n[CU.N]::SetProcessDPIAware() | Out-Null\n\nfunction DoShot($outPath) {\n  if (Get-Process LogonUI -ErrorAction SilentlyContinue) { return 'LOCKED' }\n  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n  $bmp = New-Object System.Drawing.Bitmap $vs.Width, $vs.Height\n  $g = [System.Drawing.Graphics]::FromImage($bmp)\n  $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size)\n  $maxW = 1440\n  $iw = [Math]::Min($maxW, $vs.Width)\n  $ih = [int][Math]::Round($vs.Height * $iw / $vs.Width)\n  $sm = New-Object System.Drawing.Bitmap $iw, $ih\n  $g2 = [System.Drawing.Graphics]::FromImage($sm)\n  $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic\n  $g2.DrawImage($bmp, 0, 0, $iw, $ih)\n  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }\n  $ep = New-Object System.Drawing.Imaging.EncoderParameters 1\n  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72\n  $sm.Save($outPath, $codec, $ep)\n  $g.Dispose(); $g2.Dispose(); $bmp.Dispose(); $sm.Dispose()\n  $fg = [CU.N]::GetForegroundWindow()\n  $sb = New-Object System.Text.StringBuilder 512\n  $null = [void][CU.N]::GetForegroundWindow()\n  $title = ''\n  try {\n    $p = Get-Process | Where-Object { $_.MainWindowHandle -eq $fg } | Select-Object -First 1\n    if ($p) { $title = $p.ProcessName + ' :: ' + $p.MainWindowTitle }\n  } catch {}\n  return \"$($vs.Left),$($vs.Top)|$($vs.Width)x$($vs.Height)|$($iw)x$($ih)|$title\"\n}\n\nswitch ($Op) {\n  'shot' { DoShot $Out }\n  'move' { [CU.N]::SetCursorPos($X, $Y) | Out-Null; \"OK\" }\n  'click' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'dclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    1..2 | ForEach-Object {\n      [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 35\n      [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 80\n    }\n    \"OK\"\n  }\n  'rclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0008, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0010, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'drag' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 80\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    $steps = 14\n    for ($i = 1; $i -le $steps; $i++) {\n      $nx = [int]($X + ($X2 - $X) * $i / $steps)\n      $ny = [int]($Y + ($Y2 - $Y) * $i / $steps)\n      [CU.N]::SetCursorPos($nx, $ny) | Out-Null\n      Start-Sleep -Milliseconds 25\n    }\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'scroll' {\n    $d = -120 * $Amount\n    [CU.N]::mouse_event(0x0800, 0, 0, $d, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'type' {\n    Set-Clipboard -Value $Text\n    Start-Sleep -Milliseconds 180\n    [System.Windows.Forms.SendKeys]::SendWait('^v')\n    if ($Amount -eq 1) { Start-Sleep -Milliseconds 350; Set-Clipboard -Value ' ' }\n    \"OK\"\n  }\n  'key' {\n    [System.Windows.Forms.SendKeys]::SendWait($Key)\n    \"OK\"\n  }\n  'focus' {\n    $p = Get-Process | Where-Object { $_.MainWindowTitle -and ($_.MainWindowTitle -match $Target -or $_.ProcessName -match $Target) } | Select-Object -First 1\n    if (-not $p) { \"NOTFOUND\" }\n    else {\n      [CU.N]::ShowWindow($p.MainWindowHandle, 9) | Out-Null\n      [CU.N]::SetForegroundWindow($p.MainWindowHandle) | Out-Null\n      \"OK|\" + $p.ProcessName + ' :: ' + $p.MainWindowTitle\n    }\n  }\n  'launch' {\n    $cands = @()\n    switch -Regex ($Target) {\n      '^(chrome|\u0643\u0631\u0648\u0645|\u062c\u0648\u062c\u0644 \u0643\u0631\u0648\u0645)$' { $cands = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\", \"$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe\") }\n      '^(edge|\u0625\u064a\u062f\u062c|\u0627\u062f\u062c|\u0627\u064a\u062f\u062c|msedge)$' { $cands = @(\"$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe\", \"${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe\") }\n      '^(explorer|\u0645\u0633\u062a\u0643\u0634\u0641)$' { $cands = @(\"C:\\Windows\\explorer.exe\") }\n      default { $cands = @() }\n    }\n    $exe = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1\n    if ($exe) { Start-Process -FilePath $exe; \"OK|$exe\" }\n    elseif ($Target -match '^(https?://|www\\.)') { Start-Process $Target; \"OK|$Target\" }\n    else { Start-Process $Target; \"OK|$Target\" }\n  }\n  'windows' {\n    (Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -First 30 | ForEach-Object { $_.ProcessName + ' :: ' + $_.MainWindowTitle }) -join \"`n\"\n  }\n  'info' {\n    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n    \"screen=$($vs.Width)x$($vs.Height) user=$env:USERNAME host=$env:COMPUTERNAME ps=$($PSVersionTable.PSVersion)\"\n  }\n  default { \"ERR unknown op $Op\" }\n}\n";
 const CU_MAX_STEPS = Number(process.env.CU_MAX_STEPS || 22);
 const CU_DRY = process.env.CU_DRY === '1';
 let cuPrepared = false;
@@ -217,15 +217,22 @@ async function cuShot() {
   const f = path.join(CU_DIR, 'shot.jpg');
   if (process.env.CU_SHOT_FILE) {
     try { cuPrep(); fs.copyFileSync(process.env.CU_SHOT_FILE, f); } catch (e) { return { error: 'test shot: ' + e.message }; }
+    return { file: f, ox: 0, oy: 0, sw: 1920, sh: 1080, w: 1440, h: 810, title: 'test window', bytes: 1 };
+  }
+
+  if (process.env.CU_SHOT_FILE) {
+    try { cuPrep(); fs.copyFileSync(process.env.CU_SHOT_FILE, f); } catch (e) { return { error: 'test shot: ' + e.message }; }
     return { file: f, sw: 1920, sh: 1080, w: 1440, h: 810, title: 'test window', bytes: 1 };
   }
   const r = await cuPS(['-Op', 'shot', '-Out', f]);
-  const m = /^(\d+)x(\d+)\|(\d+)x(\d+)\|?([\s\S]*)$/.exec(r.out);
+  if (/\bLOCKED\b/.test(r.out)) return { error: 'شاشة الجهاز مقفولة (Lock). افتح القفل من الجهاز نفسه وأنا أكمل.' };
+  const allm = String(r.out).match(/(-?\d+),(-?\d+)\|(\d+)x(\d+)\|(\d+)x(\d+)\|?([\s\S]*)/g);
+  const m = allm && allm.length ? /(-?\d+),(-?\d+)\|(\d+)x(\d+)\|(\d+)x(\d+)\|?([\s\S]*)/.exec(allm[allm.length - 1]) : null;
   if (!m) return { error: 'الشاشة مش راضية تتصور: ' + (r.err || r.out || 'مفيش رد').slice(0, 300) };
   let size = 0;
   try { size = fs.statSync(f).size; } catch (e) { return { error: 'مفيش ملف صورة: ' + e.message }; }
   if (!size) return { error: 'الصورة طلعت فاضية' };
-  return { file: f, sw: Number(m[1]), sh: Number(m[2]), w: Number(m[3]), h: Number(m[4]), title: String(m[5] || '').trim(), bytes: size };
+  return { file: f, ox: Number(m[1]), oy: Number(m[2]), sw: Number(m[3]), sh: Number(m[4]), w: Number(m[5]), h: Number(m[6]), title: String(m[7] || '').trim(), bytes: size };
 }
 
 async function cuWindows() {
@@ -236,9 +243,11 @@ async function cuWindows() {
 async function cuAct(a, shot) {
   const t = String((a && a.type) || '').toLowerCase();
   if (CU_DRY) return { ok: true, note: '(تجريبي) ' + t };
-  const sc = v => Math.round(Number(v) * shot.sw / shot.w);
+  const ox = Number(shot.ox) || 0, oy = Number(shot.oy) || 0;
+  const scx = v => ox + Math.round(Number(v) * shot.sw / shot.w);
+  const scy = v => oy + Math.round(Number(v) * shot.sh / shot.h);
   if (t === 'click' || t === 'double_click' || t === 'right_click' || t === 'move' || t === 'drag') {
-    const x = sc(a.x), y = sc(a.y);
+    const x = scx(a.x), y = scy(a.y);
     if (!isFinite(x) || !isFinite(y)) return { ok: false, note: 'إحداثيات غلط' };
     let op = 'click';
     if (t === 'double_click') op = 'dclick';
@@ -246,14 +255,14 @@ async function cuAct(a, shot) {
     else if (t === 'move') op = 'move';
     else if (t === 'drag') op = 'drag';
     const args = ['-Op', op, '-X', String(x), '-Y', String(y)];
-    if (op === 'drag') args.push('-X2', String(sc(a.x2)), '-Y2', String(sc(a.y2)));
+    if (op === 'drag') args.push('-X2', String(scx(a.x2)), '-Y2', String(scy(a.y2)));
     const r = await cuPS(args);
     return { ok: r.ok && !/^ERR/.test(r.out), note: op + ' عند ' + x + ',' + y + (r.ok ? '' : ' — ' + r.err) };
   }
   if (t === 'type') {
     const text = String(a.text || '');
     if (!text) return { ok: false, note: 'مفيش نص' };
-    const r = await cuPS(['-Op', 'type', '-Text', text]);
+    const r = await cuPS(['-Op', 'type', '-Text', text, '-Amount', a.sensitive ? '1' : '0']);
     return { ok: r.ok, note: 'كتب ' + (a.sensitive ? '[نص حساس — مش بيتسجل]' : text.slice(0, 60)) };
   }
   if (t === 'key') {
@@ -627,12 +636,23 @@ function restartSelf() {
 
 let lastBeat = 0;
 
+function cmpVer(a, b) {
+  const pa = String(a || '').split('.').map(x => parseInt(x, 10) || 0);
+  const pb = String(b || '').split('.').map(x => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
 async function checkUpdate() {
   try {
     const r = await fetch(BASE + '/api/agent/version');
     if (!r.ok) return;
     const j = await r.json();
-    if (!j || !j.version || j.version === VERSION) return;
+    if (!j || !j.version) return;
+    if (cmpVer(j.version, VERSION) <= 0) { if (j.version !== VERSION) log('server version ' + j.version + ' is not newer than ' + VERSION + ', ignoring'); return; }
     console.log('update available: ' + j.version + ' (running ' + VERSION + ')');
     log('update available ' + j.version);
     const d = await fetch(BASE + '/api/agent/download', { headers: { 'x-agent-token': TOKEN } });
@@ -684,6 +704,7 @@ function rollbackWatch() {
 function selfInfo() {
   const out = [];
   out.push('RUNNING FILE: ' + SELF);
+  try { out.push('AUTOSTART: ' + fs.readFileSync(AUTOSTART_JSON, 'utf8').replace(/\s+/g, ' ').slice(0, 300)); } catch (e) { out.push('AUTOSTART: none'); }
   out.push('VERSION IN MEMORY: ' + VERSION);
   try {
     const src = fs.readFileSync(SELF, 'utf8');
@@ -704,6 +725,57 @@ function selfInfo() {
   return out.join('\n');
 }
 
+
+const AUTOSTART_JSON = path.join(__dirname, '.agent-autostart.json');
+
+function winQuote(v) { return '"' + String(v).replace(/"/g, '') + '"'; }
+
+function ensureAutostart() {
+  if (process.platform !== 'win32') return;
+  const status = { at: new Date().toISOString(), version: VERSION, task: '', taskWatch: '', runKey: '' };
+  try {
+    const vbs = path.join(__dirname, 'agent-watch.vbs');
+    const node = process.execPath;
+    const argv = process.argv.slice(2);
+    const parts = [];
+    for (let i = 0; i < argv.length; i++) {
+      if (argv[i] === '--token') { parts.push('--token'); parts.push(winQuote(argv[i + 1] || '')); i++; continue; }
+      parts.push(winQuote(argv[i]));
+    }
+    const cmdline = winQuote(node) + ' ' + winQuote(SELF) + ' ' + parts.join(' ');
+    const vbsBody = [
+      'On Error Resume Next',
+      'Set svc = GetObject("winmgmts:\\\\.\\root\\cimv2")',
+      'Set list = svc.ExecQuery("SELECT CommandLine FROM Win32_Process WHERE Name=\'node.exe\'")',
+      'found = False',
+      'For Each p In list',
+      '  If Not IsNull(p.CommandLine) Then',
+      '    If InStr(p.CommandLine, "local-agent.js") > 0 Then found = True',
+      '  End If',
+      'Next',
+      'If Not found Then',
+      '  CreateObject("WScript.Shell").Run "' + cmdline.replace(/"/g, '""') + '", 0, False',
+      'End If',
+    ].join('\r\n');
+    fs.writeFileSync(vbs, vbsBody, 'utf8');
+    const tr = 'wscript.exe ' + winQuote(vbs);
+    const run = (bin, args) => {
+      try {
+        const out = require('child_process').execFileSync(bin, args, { stdio: 'pipe', timeout: 20000, windowsHide: true });
+        return String(out || '').trim().slice(0, 160);
+      } catch (e) { return 'ERR ' + String((e && (e.stderr || e.message)) || e).trim().slice(0, 140); }
+    };
+    status.task = run('schtasks', ['/create', '/tn', 'Instinct Local Agent', '/tr', tr, '/sc', 'onlogon', '/rl', 'limited', '/f']);
+    status.taskWatch = run('schtasks', ['/create', '/tn', 'Instinct Local Agent Watch', '/tr', tr, '/sc', 'minute', '/mo', '5', '/rl', 'limited', '/f']);
+    status.runKey = run('reg', ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'InstinctLocalAgent', '/t', 'REG_SZ', '/d', tr, '/f']);
+    log('autostart: task=' + status.task + ' | watch=' + status.taskWatch + ' | run=' + status.runKey);
+  } catch (e) {
+    status.error = String(e.message || e).slice(0, 200);
+    log('autostart failed: ' + status.error);
+  }
+  try { fs.writeFileSync(AUTOSTART_JSON, JSON.stringify(status, null, 2)); } catch (e) {}
+}
+
 async function post(p, body) {
   const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-agent-token': TOKEN }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(p + ' ' + r.status);
@@ -714,6 +786,7 @@ async function post(p, body) {
   try { process.title = 'Instinct Local Agent'; } catch (e) {}
   console.log('Instinct Local Agent ' + VERSION + ' - workspace: ' + DIR);
   log('start pid=' + process.pid + ' dir=' + DIR);
+  try { ensureAutostart(); } catch (e) { log('autostart threw: ' + e.message); }
   let connected = false, lastHash = '';
   const watchdog = rollbackWatch();
   setInterval(checkUpdate, 2 * 60 * 1000);
