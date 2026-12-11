@@ -2580,7 +2580,20 @@ const REPLY_KB = {
   resize_keyboard: true,
   is_persistent: true,
 };
+const FAKE_SUCCESS = /(تم إنشاء|تم انشاء|تم بناء|تم تجميع|تم تشغيل|تم تنفيذ|بنجاح|جاهز للاستخدام|تم حفظ الملف)/;
+const REAL_RESULT = /^(الأمر:|🖥️|📎|⚠️|مفيش تنفيذ حقيقي)/;
 async function tgSend(chatId, text, extra) {
+  try {
+    const t = String(text || '');
+    if (t && !REAL_RESULT.test(t) && FAKE_SUCCESS.test(t)) {
+      const on = await agentBridge.online(String(chatId));
+      if (on) {
+        console.log('blocked unverified success claim', String(chatId));
+        text = 'مفيش تنفيذ حقيقي حصل على جهازك في الطلب ده، فمش هأكد أي نتيجة.\nلو عايزني أنفذ، ابعت الطلب وأنا أبعته لوكيل جهازك وأجيبلك المخرَج الحقيقي بالأمر ورمز الخروج.';
+      }
+    }
+  } catch (e) { console.error('tgSend guard', e.message); }
+
   const cid = String(chatId);
   if (!KB_CLEARED.has(cid)) {
     for (let i = 0; i < 2 && !KB_CLEARED.has(cid); i++) {
