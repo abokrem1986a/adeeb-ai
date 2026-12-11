@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.1';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -180,7 +180,7 @@ function run(task) {
     } catch (e) { log('tmp cmd failed: ' + e.message); }
   }
   return new Promise(resolve => {
-    execFile(shell, flag, { cwd: DIR, env: childEnv(), timeout: 120000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(shell, flag, { cwd: DIR, env: childEnv(), timeout: 900000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') + (err && err.killed ? '\n(timeout)' : ''), code: err ? (err.code || 1) : 0 });
     });
   });
@@ -191,10 +191,16 @@ function safeName(n) {
 }
 
 async function sendFile(rel) {
-  const bad = unsafePath(rel);
-  if (bad) return { stderr: 'مرفوض: ' + bad, code: 4 };
-  const full = path.resolve(DIR, rel);
-  if (!inside(rel)) return { stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 };
+  const raw = String(rel || '').trim();
+  const isAbs = /^[A-Za-z]:[\\/]/.test(raw) || /^[\\/]/.test(raw);
+  if (raw.includes('..')) return { stderr: 'مرفوض: خروج من المجلد بـ ..', code: 4 };
+  if (!isAbs) {
+    const bad = unsafePath(raw);
+    if (bad) return { stderr: 'مرفوض: ' + bad, code: 4 };
+    if (!inside(raw)) return { stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 };
+  }
+  const full = isAbs ? path.resolve(raw) : path.resolve(DIR, raw);
+  if (isAbs && !inside(full) && MEDIA_EXT.test(full)) return { stderr: 'الملف ده صورة/فيديو بره مجلد العمل، ومحتاج موافقتك الصريحة للملف ده بالذات قبل أي لمس.', code: 5 };
   let buf;
   try { buf = fs.readFileSync(full); } catch (e) { return { stderr: 'مش لاقي الملف: ' + rel, code: 1 }; }
   if (buf.length > 45 * 1024 * 1024) return { stderr: 'الملف أكبر من حد تليجرام (45 ميجا)', code: 1 };
@@ -407,6 +413,8 @@ function restartSelf() {
   process.exit(0);
 }
 
+let lastBeat = 0;
+
 async function checkUpdate() {
   try {
     const r = await fetch(BASE + '/api/agent/version');
@@ -503,7 +511,7 @@ async function post(p, body) {
     try {
       const { task } = await post('/api/agent/poll', {});
       watchdog.confirm();
-      if (!connected) { try { await post('/api/agent/heartbeat', { version: VERSION }); } catch (e) {} }
+      if (!connected || Date.now() - lastBeat > 60000) { try { await post('/api/agent/heartbeat', { version: VERSION }); lastBeat = Date.now(); } catch (e) {} }
       if (!connected) {
         connected = true;
         try { process.title = 'Instinct Local Agent - متصل'; } catch (e) {}

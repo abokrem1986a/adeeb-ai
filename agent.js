@@ -42,12 +42,12 @@ module.exports = function registerAgent(app, deps) {
   async function online(chatId) {
     await ready;
     if (chatId) {
-      const b = await pool.query("SELECT id,machine,last_seen FROM agents WHERE owner_chat=$1 AND last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1", [String(chatId)]);
+      const b = await pool.query("SELECT id,machine,version,last_seen FROM agents WHERE owner_chat=$1 AND last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1", [String(chatId)]);
       if (b.rows[0]) return b.rows[0];
-      const bound = await pool.query('SELECT id,machine,last_seen FROM agents WHERE owner_chat=$1 ORDER BY last_seen DESC NULLS LAST LIMIT 1', [String(chatId)]);
+      const bound = await pool.query('SELECT id,machine,version,last_seen FROM agents WHERE owner_chat=$1 ORDER BY last_seen DESC NULLS LAST LIMIT 1', [String(chatId)]);
       if (bound.rows[0]) return bound.rows[0];
     }
-    const r = await pool.query("SELECT id,machine,last_seen FROM agents WHERE last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1");
+    const r = await pool.query("SELECT id,machine,version,last_seen FROM agents WHERE last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1");
     return r.rows[0] || null;
   }
   async function list() {
