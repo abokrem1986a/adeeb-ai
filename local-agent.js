@@ -71,7 +71,7 @@ async function sendReport(connected) {
 
 function run(task) {
   const cmd = String(task.command || '');
-  if (DANGER.test(cmd)) return { refused: true };
+  if (DANGER.test(cmd) && !task.approved) return { refused: true };
   const bad = unsafe(cmd);
   if (bad) return { jail: bad };
   const isWin = process.platform === 'win32';
@@ -82,6 +82,31 @@ function run(task) {
       resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') + (err && err.killed ? '\n(timeout)' : ''), code: err ? (err.code || 1) : 0 });
     });
   });
+}
+
+function safeName(n) {
+  return String(n || 'file.bin').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '_').slice(0, 120) || 'file.bin';
+}
+
+async function sendFile(rel) {
+  const bad = unsafe(rel);
+  if (bad) return { stderr: 'مرفوض: ' + bad, code: 4 };
+  const full = path.resolve(DIR, rel);
+  if (!inside(rel)) return { stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 };
+  let buf;
+  try { buf = fs.readFileSync(full); } catch (e) { return { stderr: 'مش لاقي الملف: ' + rel, code: 1 }; }
+  if (buf.length > 45 * 1024 * 1024) return { stderr: 'الملف أكبر من حد تليجرام (45 ميجا)', code: 1 };
+  const j = await post('/api/agent/file', { name: path.basename(full), content_base64: buf.toString('base64'), caption: 'من الجهاز: ' + path.basename(full) });
+  return { stdout: j.delivered ? 'الملف اتبعت في الشات: ' + path.basename(full) : 'الملف اتخزن بس الإرسال فشل: ' + (j.error || j.reason || ''), code: j.delivered ? 0 : 1 };
+}
+
+async function getFile(id, name) {
+  const r = await fetch(BASE + '/api/agent/filedata?id=' + encodeURIComponent(id), { headers: { 'x-agent-token': TOKEN } });
+  if (!r.ok) return { stderr: 'مش قادر أجيب الملف من السيرفر (' + r.status + ')', code: 1 };
+  const j = await r.json();
+  const target = path.join(DIR, safeName(name || j.name));
+  fs.writeFileSync(target, Buffer.from(j.content_base64, 'base64'));
+  return { stdout: 'الملف اتكتب: ' + target, code: 0 };
 }
 
 async function post(p, body) {
@@ -100,11 +125,23 @@ async function post(p, body) {
       const { task } = await post('/api/agent/poll', {});
       if (!connected) {
         connected = true;
+        try { process.title = 'Instinct Local Agent - متصل'; } catch (e) {}
         const h = reportHash();
         if (h !== lastHash) await sendReport(true);
       }
       if (task) {
-        if (String(task.command).trim() === '@report') {
+        const tc = String(task.command).trim();
+        if (tc.startsWith('@sendfile ')) {
+          const out = await sendFile(tc.slice(10).trim());
+          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code });
+        } else if (tc.startsWith('@putfile ')) {
+          const rest = tc.slice(9).trim();
+          const sp = rest.indexOf(' ');
+          const fid = sp > 0 ? rest.slice(0, sp) : rest;
+          const nm = sp > 0 ? rest.slice(sp + 1) : '';
+          const out = await getFile(fid, nm);
+          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code });
+        } else if (tc === '@report') {
           await sendReport(true);
           await post('/api/agent/result', { id: task.id, stdout: 'تقرير الجهاز اتبعت في الشات.', stderr: '', exit_code: 0 });
         } else {
@@ -118,6 +155,7 @@ async function post(p, body) {
       }
     } catch (e) {
       console.error('agent loop ' + e.message);
+      if (connected) { try { process.title = 'Instinct Local Agent - غير متصل'; } catch (e) {} }
       connected = false;
     }
     await new Promise(r => setTimeout(r, 5000));

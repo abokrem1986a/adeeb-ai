@@ -12,6 +12,11 @@ module.exports = function registerAgent(app, deps) {
       stdout TEXT, stderr TEXT, exit_code INT, created_at TIMESTAMPTZ DEFAULT now(),
       started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ);
     ALTER TABLE agents ADD COLUMN IF NOT EXISTS owner_chat TEXT;
+    ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT false;
+    CREATE TABLE IF NOT EXISTS agent_files (
+      id SERIAL PRIMARY KEY, agent_id INT REFERENCES agents(id) ON DELETE CASCADE,
+      direction TEXT NOT NULL, name TEXT NOT NULL, mime TEXT, bytes BYTEA,
+      created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS agent_reports (
       id SERIAL PRIMARY KEY, agent_id INT REFERENCES agents(id) ON DELETE CASCADE,
       machine TEXT, report TEXT NOT NULL, delivered BOOLEAN NOT NULL DEFAULT false,
@@ -58,7 +63,7 @@ module.exports = function registerAgent(app, deps) {
   }
   async function approve(id) {
     await ready;
-    const r = await pool.query("UPDATE agent_tasks SET status='queued' WHERE id=$1 AND status='awaiting_approval' RETURNING id,command", [Number(id)]);
+    const r = await pool.query("UPDATE agent_tasks SET status='queued', approved=true WHERE id=$1 AND status='awaiting_approval' RETURNING id,command", [Number(id)]);
     return r.rows[0] || null;
   }
   async function stopAll(chatId) {
@@ -75,7 +80,7 @@ module.exports = function registerAgent(app, deps) {
   app.post('/api/agent/poll', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
     await ready;
-    const r = await pool.query("UPDATE agent_tasks SET status='running', started_at=now() WHERE id=(SELECT id FROM agent_tasks WHERE agent_id=$1 AND status='queued' ORDER BY id LIMIT 1) RETURNING id,chat_id,command", [a.id]);
+    const r = await pool.query("UPDATE agent_tasks SET status='running', started_at=now() WHERE id=(SELECT id FROM agent_tasks WHERE agent_id=$1 AND status='queued' ORDER BY id LIMIT 1) RETURNING id,chat_id,command,approved", [a.id]);
     res.json({ task: r.rows[0] || null });
   });
   app.post('/api/agent/result', async (req, res) => {
@@ -121,5 +126,55 @@ module.exports = function registerAgent(app, deps) {
       return res.json({ ok: true, stored: true, delivered: false, error: msg });
     }
   });
-  return { ready, register, online, queue, approve, stopAll, pending, ownerChat };
+  async function tgSendFile(chatId, buf, name, caption) {
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    if (!token) throw new Error('no bot token');
+    const fd = new FormData();
+    fd.append('chat_id', String(chatId));
+    if (caption) fd.append('caption', String(caption).slice(0, 900));
+    fd.append('document', new Blob([buf]), String(name || 'file.bin').slice(0, 120));
+    const r = await fetch('https://api.telegram.org/bot' + token + '/sendDocument', { method: 'POST', body: fd });
+    if (!r.ok) { const t = await r.text().catch(() => ''); throw new Error('sendDocument ' + r.status + ' ' + t.slice(0, 120)); }
+  }
+
+  // agent -> chat: a file produced on the machine
+  app.post('/api/agent/file', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    await ready;
+    const { name, content_base64, caption } = req.body || {};
+    if (!content_base64) return res.status(400).json({ error: 'no content' });
+    const buf = Buffer.from(String(content_base64), 'base64');
+    if (!buf.length) return res.status(400).json({ error: 'empty file' });
+    if (buf.length > 45 * 1024 * 1024) return res.status(413).json({ error: 'too big' });
+    const chatId = await ownerChat(a.id);
+    const ins = await pool.query("INSERT INTO agent_files(agent_id,direction,name,bytes) VALUES($1,'out',$2,$3) RETURNING id", [a.id, String(name || 'file.bin').slice(0, 120), buf]);
+    if (!chatId) return res.json({ ok: true, stored: true, delivered: false, reason: 'no owner chat' });
+    try { await tgSendFile(chatId, buf, name, caption); }
+    catch (e) {
+      console.error('agent file send failed', e.message);
+      try { await pool.query("INSERT INTO tg_messages(chat_id,role,content) VALUES($1,'assistant',$2)", [chatId, '(إرسال الملف ' + String(name || '') + ' فشل: ' + String(e.message || e).slice(0, 120) + ')']); } catch (e2) {}
+      return res.json({ ok: true, stored: true, delivered: false, error: String(e.message || e).slice(0, 160) });
+    }
+    try { await pool.query("INSERT INTO tg_messages(chat_id,role,content) VALUES($1,'assistant',$2)", [chatId, '📎 ملف من الجهاز: ' + String(name || '')]); } catch (e) {}
+    res.json({ ok: true, stored: true, delivered: true, file_id: ins.rows[0].id });
+  });
+
+  // chat -> agent: hand a file to the machine
+  async function acceptFile(chatId, name, buf) {
+    await ready;
+    const a = await online();
+    if (!a) return { error: 'offline' };
+    const ins = await pool.query("INSERT INTO agent_files(agent_id,direction,name,bytes) VALUES($1,'in',$2,$3) RETURNING id", [a.id, String(name || 'file.bin').slice(0, 120), buf]);
+    const q = await queue(chatId, '@putfile ' + ins.rows[0].id + ' ' + String(name || 'file.bin').slice(0, 120), false);
+    return { ok: true, id: ins.rows[0].id, task: q.id };
+  }
+
+  app.get('/api/agent/filedata', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    const r = await pool.query("SELECT id,name,bytes FROM agent_files WHERE id=$1 AND agent_id=$2 AND direction='in'", [Number(req.query.id), a.id]);
+    if (!r.rows.length) return res.status(404).json({ error: 'not found' });
+    res.json({ name: r.rows[0].name, content_base64: Buffer.from(r.rows[0].bytes).toString('base64') });
+  });
+
+  return { ready, register, online, queue, approve, stopAll, pending, ownerChat, acceptFile };
 };

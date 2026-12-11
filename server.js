@@ -1889,6 +1889,17 @@ app.post('/admin/say', (req, res) => {
     .then(() => res.json({ ok: true, ms: Date.now() - t0, sent: sent }))
     .catch(e => res.json({ ok: false, ms: Date.now() - t0, error: String((e && e.message) || e).slice(0, 200), sent: sent }));
 });
+app.post('/admin/agent-put', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const chatId = String((req.body && req.body.chatId) || '').trim();
+  const name = String((req.body && req.body.name) || 'file.bin').slice(0, 120);
+  const b64 = String((req.body && req.body.content_base64) || '');
+  if (!/^-?[0-9]{5,20}$/.test(chatId) || !b64) return res.status(400).json({ error: 'bad input' });
+  agentBridge.acceptFile(chatId, name, Buffer.from(b64, 'base64'))
+    .then(r => res.json(r))
+    .catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+});
 app.post('/admin/chat', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
@@ -1996,9 +2007,9 @@ function codeFileFor(reply) {
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
-  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report)\b/i.test(cmd0)) {
+  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put)\b/i.test(cmd0)) {
     try {
-      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report)\b\s*([\s\S]*)$/i);
+      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put)\b\s*([\s\S]*)$/i);
       const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
       if (v === 'addagent') {
         const tok = require('crypto').randomBytes(24).toString('hex');
@@ -2019,6 +2030,16 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       if (v === 'approve') {
         const ok = await agentBridge.approve(arg);
         return send(userId, ok ? 'اتوافق على الأمر رقم ' + ok.id + ' وبيتنفذ دلوقتي.' : 'مفيش أمر مستني موافقة بالرقم ده.');
+      }
+      if (v === 'get') {
+        if (!arg) return send(userId, 'اكتب اسم الملف بعد /get، مثال: /get notes.txt');
+        const q = await agentBridge.queue(userId, '@sendfile ' + arg, false);
+        if (q.error === 'offline') return send(userId, 'التنفيذ مش متاح دلوقتي: الوكيل مش متصل.');
+        return send(userId, 'طلبت الملف ' + arg + ' من الجهاز، هيوصل هنا لو موجود جوه مجلد Instinct Workspace.');
+      }
+      if (v === 'put') {
+        await tgSetPending(String(userId), 'putfile');
+        return send(userId, 'ابعت الملف دلوقتي وأنا أحطه في مجلد Instinct Workspace على الجهاز.');
       }
       if (v === 'report') {
         const q = await agentBridge.queue(userId, '@report', false);
@@ -4039,6 +4060,13 @@ app.post('/tg-webhook', (req, res) => {
       const st = (await pool.query('SELECT pending, apk_path FROM tg_users WHERE chat_id=$1', [cidS])).rows[0] || {};
       let pend = st.pending || '';
       const apkFail = (tag) => (e) => { console.error(tag, cidS, e.message); return tgSend(cidS, 'حصلت مشكلة: ' + String(e.message).slice(0, 200)); };
+      if (docAny && pend === 'putfile') {
+        const buf = await tgDownloadFile(docAny.file_id, docAny.mime_type || 'application/octet-stream');
+        const acc = await agentBridge.acceptFile(cidS, docAny.file_name || 'file.bin', buf);
+        await pool.query("UPDATE tg_users SET pending=NULL WHERE chat_id=$1", [cidS]);
+        if (acc.error) return tgSend(cidS, 'الوكيل مش متصل، الملف ماتبعتش.');
+        return tgSend(cidS, 'استلمت ' + (docAny.file_name || 'الملف') + ' وحطيته في طابور الجهاز، هيتكتب جوه Instinct Workspace.');
+      }
       if (apkDoc) {
         console.log('tg apk doc route', cidS, apkDoc.file_name || '', apkDoc.file_size || 0, apkDoc.mime_type || '');
         return handleApkUpload(cidS, apkDoc).catch(apkFail('apk upload'));
