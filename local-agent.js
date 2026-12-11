@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -32,8 +32,15 @@ const LOCK = path.join(__dirname, 'agent.pid');
     let alive = false;
     try { process.kill(old, 0); alive = true; } catch (e) { alive = false; }
     if (alive) {
-      console.log('Agent is already running (pid ' + old + '). Close that window first.');
-      process.exit(0);
+      console.log('Another copy is already running (pid ' + old + ').');
+      console.log('This window will close now. The agent keeps running in the other window.');
+      if (process.platform === 'win32') {
+        const parent = process.ppid;
+        setTimeout(function () {
+          try { require('child_process').execFile('cmd.exe', ['/c', 'ping', '-n', '3', '127.0.0.1', '>nul', '&', 'taskkill', '/f', '/pid', String(parent)]); } catch (e) {}
+          process.exit(0);
+        }, 1200);
+      } else { process.exit(0); }
     }
   }
   try { fs.writeFileSync(LOCK, String(process.pid)); } catch (e) { console.error('(lock not written: ' + e.message + ')'); }
