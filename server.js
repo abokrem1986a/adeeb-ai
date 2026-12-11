@@ -1820,6 +1820,43 @@ app.get('/admin/research', (req, res) => {
   if (!j) return res.sendStatus(404);
   return res.json(j);
 });
+function degenScore(t) {
+  const words = String(t || '').split(/\s+/);
+  let best = 0;
+  for (let i = 0; i < words.length; i++) {
+    let run = 1;
+    for (let j = i + 1; j < words.length && words[j] === words[i]; j++) run++;
+    if (run > best) best = run;
+  }
+  const tri = String(t || '').match(/(\S+\s+\S+\s+\S+)(\s+\1){2,}/);
+  return Math.max(best, tri ? 5 : 0);
+}
+function cutDegen(t) {
+  const words = String(t || '').split(/\s+/);
+  for (let i = 0; i < words.length; i++) {
+    let run = 1;
+    for (let j = i + 1; j < words.length && words[j] === words[i]; j++) run++;
+    if (run >= 6) return words.slice(0, i).join(' ').trim();
+  }
+  return String(t || '').trim();
+}
+function stripUnverifiedLinks(reply, ctx) {
+  const text = String(reply || '');
+  const urls = text.match(/https?:\/\/[^\s)\]]+/g) || [];
+  let out = text;
+  let dropped = 0;
+  for (const u of urls) {
+    let host = '';
+    try { host = new URL(u).hostname.replace(/^www\./, ''); } catch (e) { host = ''; }
+    if (!host) continue;
+    if (String(ctx || '').toLowerCase().indexOf(host.toLowerCase()) >= 0) continue;
+    out = out.split(u).join('(لينك غير مؤكد، شيلته)');
+    dropped++;
+  }
+  return { text: out, dropped: dropped };
+}
+const TASK_JOB_RE = /(تقرير|بحث|خطّط|خطط|نفّذ|خطة)/;
+const TASK_DELIVER_RE = /(ابعتلي|سلّمني|لما تخلص|ابعتلى)/;
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cfg = BOT_CHANNELS[channel];
   const uid = String(userId);
@@ -1998,8 +2035,26 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     } catch (e) { console.error('search tavily fail', e.status || '', e.message); }
   }
   let memBlock = '';
-  if (channel === 'tg') { const memNow = await tgGetMemory(uid); memBlock = memNow ? withMemory('', memNow) : ''; }
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock;
+  if (channel === 'tg') {
+    const memNow = await tgGetMemory(uid);
+    memBlock = memNow ? withMemory('', memNow) : '';
+    if (!memNow) {
+      try {
+        const early = (await pool.query(`SELECT content FROM ${cfg.messages} WHERE ${cfg.idCol}=$1 AND role='user' ORDER BY id ASC LIMIT 12`, [uid])).rows.map(r => String(r.content || '')).filter(t => /(اسمي|اسمى|انا|أنا|بشتغل|شغلي|ساكن|بدرس|مشروعي)/.test(t));
+        if (early.length) memBlock = '\n\nحاجات قالها المستخدم عن نفسه في أول الكلام (استخدمها من غير ما تسأله تاني):\n- ' + early.slice(0, 6).join('\n- ');
+      } catch (e) { console.log('mem fallback fail', String(e.message || e).slice(0, 60)); }
+    }
+    memBlock += '\n\nقاعدة: لو عندك في الذاكرة اسمه أو شغله أو أي حقيقة عنه، استخدمها في الرد من غير ما تسأله عنها تاني.';
+  }
+  if (channel === 'tg' && text && !mediaAtt && !u.pending && TASK_JOB_RE.test(text) && TASK_DELIVER_RE.test(text) && text.length < 220) {
+    try {
+      const jid = await planCreate(uid, text);
+      await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', '🗺️ خطة المهمة ' + jid]);
+      planRun(jid, { resume: true }).catch(e => console.error('plan run fail', jid, e.message));
+      return;
+    } catch (e) { console.log('task job fail', String(e.message || e).slice(0, 80)); }
+  }
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة صارمة: ممنوع تكتب أي لينك أو رقم أو سعر أو تاريخ من غير مصدر حقيقي في نتايج البحث أو في الذاكرة؛ لو مفيش مصدر قول إنك مش متأكد ومتخترعش لينك.';
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
@@ -2018,6 +2073,20 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
   }
   if (modelNote) reply = modelNote + reply;
+  if (reply && degenScore(reply) >= 6) {
+    console.log('degen detected', uid, degenScore(reply), reply.length);
+    try {
+      const retry = await callChat(sysPrompt, hist, mediaAtt || null, useSearchNow, channel);
+      if (retry && degenScore(retry) < degenScore(reply)) reply = retry;
+      else reply = cutDegen(reply) + '\n\n(اختصرت الرد ده لأن فيه تكرار.)';
+    } catch (e) { reply = cutDegen(reply) + '\n\n(اختصرت الرد ده لأن فيه تكرار.)'; }
+    console.log('degen handled', uid, degenScore(reply), reply.length);
+  }
+  if (reply && /https?:\/\//.test(reply)) {
+    const g = stripUnverifiedLinks(reply, searchCtx);
+    if (g.dropped) console.log('links dropped', uid, g.dropped);
+    reply = g.text;
+  }
   if (reply && reply.length > 1200) {
     try {
       const rv = await reviewRun('answer', reply, []);
@@ -2028,7 +2097,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
   if (channel === 'tg') {
     pool.query(`SELECT count(*)::int c FROM ${cfg.messages} WHERE ${cfg.idCol}=$1`, [uid])
-      .then(r => { if (r.rows[0] && r.rows[0].c % 4 === 0) return tgUpdateMemory(uid); })
+      .then(r => { if (r.rows[0] && r.rows[0].c >= 2) return tgUpdateMemory(uid); })
       .catch(e => console.log('tg mem count fail', String(e.message || e).slice(0, 60)));
   }
   const wantVoice = false;
