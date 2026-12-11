@@ -1634,7 +1634,7 @@ async function planStepExec(j, st, plan) {
     }
     let txt = '';
     try { txt = await readUrlText(u, 4000); }
-    catch (e) { console.log('plan read fail', j.id, u, e.kind || '', e.message); throw new Error('الصفحة مش متاحة: ' + String(e.message || e).slice(0, 80)); }
+    catch (e) { console.log('plan read fail', j.id, u, e.kind || '', e.message); if (VERIFY_URL_RE.test(u)) console.log('verify unavailable', j.id, st.n, u, e.kind || '', e.message); throw new Error('الصفحة مش متاحة: ' + String(e.message || e).slice(0, 80)); }
     const gate = verifyGate(u, txt);
     if (gate) {
       if (j.attempts && j.attempts._verifyRetry) { console.log('verify still required', j.id, st.n, gate.kind, u); return 'الصفحة لسه طالبة تحقق خارجي (' + gate.kind + ')، سيبتها وكمّلت الخطوات المستقلة: ' + u; }
@@ -1668,6 +1668,18 @@ async function planRun(id, opts) {
     const st = plan[i];
     if (st.status === 'ok') continue;
     if (st.kind === 'external' && st.status !== 'approved') {
+      const eu = (String(st.target || '') + ' ' + String(st.action || '')).match(/https?:\/\/[^\s)\]]+/);
+      const eGate = eu ? verifyUrlOnly(eu[0]) : null;
+      if (eGate) {
+        st.status = 'awaiting_verify';
+        j.status = 'awaiting_verification';
+        const eAsk = '🔐 وقفت عند خطوة محتاجة تحقق خارجي (' + st.n + ' من ' + plan.length + ')\n' + (eGate.ask || 'تحقق خارجي') + '\nاللينك: ' + eGate.url + '\nنوع التحقق: ' + eGate.kind + '\nخلصه بنفسك ورد «خلصت التحقق» عشان أكمل من نفس الخطوة، أو «الغي» عشان أوقف المهمة.';
+        att._verify = { n: st.n, url: eGate.url, kind: eGate.kind, ask: eGate.ask, text: eAsk };
+        j.plan = plan; j.attempts = att; await jobSavePlan(j);
+        await tgSend(j.chat_id, eAsk);
+        console.log('plan verify pause', j.id, st.n, eGate.kind, eGate.url, 'byUrl');
+        return j;
+      }
       st.status = 'awaiting';
       j.status = 'awaiting_approval';
       const line = '⛔ وقفت قبل خطوة خارجية (' + st.n + ' من ' + plan.length + '): ' + st.action + '\nالهدف بالظبط: ' + (st.target || j.chat_id) + '\nمكملش غير لما توافق. رد «موافق» عشان أكمل، أو «الغي» عشان أوقف المهمة.';
