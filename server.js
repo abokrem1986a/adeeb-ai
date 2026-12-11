@@ -1958,8 +1958,9 @@ app.post('/admin/agent-task', (req, res) => {
   const chatId = String((req.body && req.body.chatId) || '').trim();
   const command = String((req.body && req.body.command) || '').slice(0, 2000);
   const agentId = Number((req.body && req.body.agentId) || 0);
+  const need = Boolean(req.body && req.body.needApproval);
   if (!/^-?[0-9]{5,20}$/.test(chatId) || !command || !agentId) return res.status(400).json({ error: 'bad input' });
-  agentBridge.queue(chatId, command, false, agentId).then(r => res.json(r)).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+  agentBridge.queue(chatId, command, need, agentId).then(r => res.json(r)).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
 });
 app.post('/admin/agent-put', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
