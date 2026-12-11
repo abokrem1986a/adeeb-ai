@@ -1053,7 +1053,8 @@ function verifyGate(url, text) {
   if (!t) return null;
   const byText = VERIFY_TEXT_RE.test(t);
   const byUrl = VERIFY_URL_RE.test(String(url || '')) && t.length < 4000;
-  if (!byText && !byUrl) return null;
+  const shortWall = t.length < 3000 && /(log in|sign in|sign up|تسجيل الدخول|سجل الدخول|verify|تحقق)/i.test(t);
+  if (!byText && !byUrl && !shortWall) return null;
   const kind = verifyKind(url, t) || 'human';
   const asks = {
     human: 'الصفحة طالبة تحقق بشري (captcha أو فحص متصفح). افتح اللينك ده بنفسك وعدّي التحقق',
