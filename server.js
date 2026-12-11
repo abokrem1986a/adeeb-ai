@@ -2149,7 +2149,11 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         const name = scriptFileName(scriptAsk);
         await agentBridge.acceptFile(userId, name, Buffer.from(code + '\n', 'utf8'));
         const isGui = /(نافذة|واجهة|gui|window|tkinter|برنامج|تطبيق)/i.test(scriptAsk);
-        await agentBridge.queue(userId, (isGui ? '@gui ' : 'python ') + name, false);
+        const wantsExe = /(exe|تنفيذي|pyinstaller|برنامج\s*ويندوز|ملف\s*تشغيل)/i.test(scriptAsk);
+        const baseName = name.replace(/\.py$/i, '');
+        const cmd = wantsExe ? ('@build ' + name + ' ' + baseName) : (isGui ? ('@gui ' + name) : ('python ' + name));
+        await agentBridge.queue(userId, cmd, false);
+        if (wantsExe) return send(userId, 'كتبت البرنامج وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + '، وبجهّز نسخة EXE دلوقتي (تثبيت أدوات البناء جوه المجلد + البناء). ده بياخد كام دقيقة.\nهبعتلك مسار الـ EXE وحجمه والنتيجة الحقيقية أول ما تخلص.');
         return send(userId, isGui
           ? 'كتبت البرنامج وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + ' وبفتحه في نافذة مستقلة دلوقتي.\nهقولك النتيجة أول ما ترجع من جهازك.'
           : 'كتبت السكربت وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + ' وشغلته دلوقتي.\nهبعتلك المخرَج الحقيقي أول ما يرجع من جهازك.');

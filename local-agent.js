@@ -192,6 +192,58 @@ function launchGui(rel) {
   });
 }
 
+function sh(cmd, args, opts) {
+  return new Promise(resolve => {
+    require('child_process').execFile(cmd, args, Object.assign({ cwd: DIR, env: childEnv(), timeout: 900000, maxBuffer: 8 * 1024 * 1024 }, opts || {}), (err, stdout, stderr) => {
+      resolve({ code: err ? (err.code || 1) : 0, out: String(stdout || ''), err: String(stderr || '') + (err && err.killed ? '\n(timeout)' : '') });
+    });
+  });
+}
+
+async function buildExe(rel, outName) {
+  const bad = unsafe(rel);
+  if (bad) return { stderr: 'مرفوض: ' + bad, code: 4 };
+  if (!inside(rel)) return { stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 };
+  const full = path.resolve(DIR, rel);
+  if (!fs.existsSync(full)) return { stderr: 'مش لاقي الملف: ' + rel, code: 1 };
+  const isWin = process.platform === 'win32';
+  const py = isWin ? 'python' : 'python3';
+  const venv = path.join(DIR, '.venv');
+  const vpy = isWin ? path.join(venv, 'Scripts', 'python.exe') : path.join(venv, 'bin', 'python');
+  const vpip = isWin ? path.join(venv, 'Scripts', 'pip.exe') : path.join(venv, 'bin', 'pip');
+  const log = [];
+  if (!fs.existsSync(vpy)) {
+    const r = await sh(py, ['-m', 'venv', venv]);
+    log.push('venv: exit ' + r.code + (r.err ? ' | ' + r.err.slice(-300) : ''));
+    if (!fs.existsSync(vpy)) return { stderr: 'مش قادر أعمل بيئة بايثون جوه مجلد العمل.\n' + log.join('\n') + '\n' + r.err.slice(-600), code: 1 };
+  }
+  const inst = await sh(vpip, ['install', '--disable-pip-version-check', 'pyinstaller']);
+  log.push('pip install: exit ' + inst.code);
+  if (inst.code !== 0) return { stderr: 'فشل تثبيت pyinstaller (غالباً مفيش إنترنت أو pip ممنوع).\n' + (inst.err || inst.out).slice(-1200), code: 1 };
+  const name = String(outName || path.basename(full, path.extname(full))).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'app';
+  const b = await sh(vpy, ['-m', 'PyInstaller', '--onefile', '--windowed', '--noconfirm', '--name', name,
+    '--distpath', path.join(DIR, 'dist'), '--workpath', path.join(DIR, 'build'), '--specpath', DIR, full]);
+  log.push('build: exit ' + b.code);
+  const exePath = path.join(DIR, 'dist', isWin ? name + '.exe' : name);
+  if (b.code !== 0 || !fs.existsSync(exePath)) {
+    return { stderr: 'فشل بناء الـ EXE.\n' + log.join('\n') + '\n\nآخر سطور من سجل البناء:\n' + (b.err || b.out).slice(-1500), code: 1 };
+  }
+  const size = fs.statSync(exePath).size;
+  const out = fs.openSync(path.join(DIR, '.gui.log'), 'a');
+  const child = require('child_process').spawn(exePath, [], { cwd: DIR, env: childEnv(), detached: true, stdio: ['ignore', out, out] });
+  child.unref();
+  const pid = child.pid;
+  const alive = await new Promise(res => setTimeout(() => {
+    try { process.kill(pid, 0); res(true); } catch (e) { res(false); }
+  }, 2500));
+  if (!alive) {
+    let tail = '';
+    try { tail = fs.readFileSync(path.join(DIR, '.gui.log'), 'utf8').slice(-900); } catch (e) {}
+    return { stderr: 'الـ EXE اتبني بس قفل فوراً من غير ما يفتح نافذة (ممكن الانتي فيرس عزله).\nالملف: ' + exePath + '\n' + tail, code: 1 };
+  }
+  return { stdout: 'تم بناء الـ EXE وتشغيله.\nالملف: ' + exePath + '\nالحجم: ' + (size / 1048576).toFixed(2) + ' ميجا\nالعملية شغالة (pid ' + pid + ')', code: 0 };
+}
+
 async function getFile(id, name) {
   const r = await fetch(BASE + '/api/agent/filedata?id=' + encodeURIComponent(id), { headers: { 'x-agent-token': TOKEN } });
   if (!r.ok) return { stderr: 'مش قادر أجيب الملف من السيرفر (' + r.status + ')', code: 1 };
@@ -233,6 +285,10 @@ async function post(p, body) {
           const fid = sp > 0 ? rest.slice(0, sp) : rest;
           const nm = sp > 0 ? rest.slice(sp + 1) : '';
           const out = await getFile(fid, nm);
+          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+        } else if (tc.startsWith('@build ')) {
+          const restB = tc.slice(7).trim().split(/\s+/);
+          const out = await buildExe(restB[0], restB[1]);
           await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
         } else if (tc.startsWith('@gui ')) {
           const out = await launchGui(tc.slice(5).trim());
