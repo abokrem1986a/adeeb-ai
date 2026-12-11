@@ -2115,9 +2115,6 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   if (u.pending === 'image' && text && !mediaAtt) {
     await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
-    if (channel === 'tg' && flowHooks && flowHooks.enqueueImage) {
-      try { if (await flowHooks.enqueueImage(uid, text, imageAspect(text))) return; } catch (e) { console.error('flow enqueue', e.message); }
-    }
     if (sendPhoto) {
       if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');
       try {
@@ -2186,7 +2183,6 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     editAtt = await getStoredImageAtt(u.last_image_id);
   }
   if (dp && !editAtt && channel === 'tg' && flowHooks && flowHooks.enqueueImage) {
-    try { if (await flowHooks.enqueueImage(uid, dp, imageAspect(text))) return; } catch (e) { console.error('flow enqueue', e.message); }
   }
   if ((dp || editAtt) && sendPhoto) {
     if (limit(channel + 'img' + uid, 10, 60e3)) return send(uid, 'براحة شوية في الصور، جرب بعد دقيقة.');

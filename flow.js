@@ -15,6 +15,7 @@ module.exports = function registerFlow(app, deps) {
   const { pool, tgApi, tgSend } = deps;
   const SECRET = process.env.FLOW_SECRET || '';
   const TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+  const UNAVAILABLE = 'توليد الفيديو من Flow مش متاح على البيلد الحالي، لأن الـ worker بتاعه مش موجود في الكود. الصور شغالة عادي عبر Gemini، والفيديو لسه مش متاح.';
 
   const ready = pool.query(`
     CREATE TABLE IF NOT EXISTS flow_jobs (
@@ -241,9 +242,8 @@ module.exports = function registerFlow(app, deps) {
     if (!chatId || !prompt) return res.status(400).json({ error: 'chat_id and prompt' });
     const asp = aspect === '9:16' ? '9:16' : '16:9';
     const secs = Number(seconds) === 6 ? 6 : 8;
-    const ins = await pool.query('INSERT INTO flow_jobs(chat_id,prompt,aspect,seconds) VALUES($1,$2,$3,$4) RETURNING id', [chatId, String(prompt).slice(0, 900), asp, secs]);
-    await tgSend(chatId, 'بدأت ✅\nالفيديو بياخد حوالي دقيقة ونص، وهيوصلك هنا كفيديو أول ما يخلص.');
-    res.json({ job: { id: ins.rows[0].id, chat_id: chatId, aspect: asp, seconds: secs } });
+    await tgSend(chatId, UNAVAILABLE);
+    res.json({ ok: false, unavailable: true });
   });
 
   app.get('/api/flow/jobs', async (req, res) => {
