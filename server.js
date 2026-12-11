@@ -1205,6 +1205,8 @@ function parseMultiCommand(text) {
 const JOB_STEPS = ['tavily', 'wiki', 'nvd', 'github', 'hackerone', 'bugcrowd', 'compose', 'deliver'];
 async function jobTable() {
   await pool.query("CREATE TABLE IF NOT EXISTS research_jobs(id text PRIMARY KEY, chat_id text, query text, steps jsonb NOT NULL DEFAULT '[]'::jsonb, log jsonb NOT NULL DEFAULT '[]'::jsonb, status text NOT NULL DEFAULT 'running', attempts jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())");
+  await pool.query("ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS kind text DEFAULT 'research'");
+  await pool.query("ALTER TABLE research_jobs ADD COLUMN IF NOT EXISTS plan jsonb");
 }
 async function jobGet(id) { const r = await pool.query('SELECT * FROM research_jobs WHERE id=$1', [String(id || '')]); return r.rows[0]; }
 async function jobSave(j) {
@@ -1354,11 +1356,12 @@ async function jobRun(id, opts) {
 async function resumePendingJobs() {
   try {
     await jobTable();
-    const r = await pool.query("SELECT id,status FROM research_jobs WHERE status IN ('running','paused') AND updated_at > now() - interval '2 days' ORDER BY created_at LIMIT 20");
+    const r = await pool.query("SELECT id,status,kind FROM research_jobs WHERE status IN ('running','paused') AND updated_at > now() - interval '2 days' ORDER BY created_at LIMIT 20");
     console.log('job resume scan', r.rows.length);
     for (const row of r.rows) {
-      console.log('job resume start', row.id, row.status);
-      jobRun(row.id, { resume: true }).then(j => console.log('job resume done', j.id, j.status)).catch(e => console.error('job resume fail', row.id, e.message));
+      console.log('job resume start', row.id, row.status, row.kind || 'research');
+      const p = row.kind === 'plan' ? planRun(row.id, { resume: true }) : jobRun(row.id, { resume: true });
+      p.then(j => console.log('job resume done', j.id, j.status)).catch(e => console.error('job resume fail', row.id, e.message));
     }
   } catch (e) { console.error('job resume scan fail', e.message); }
 }
@@ -1387,12 +1390,171 @@ async function jobCreate(chatId, query) {
 async function jobStatusText(id) {
   const j = await jobGet(id);
   if (!j) return 'مفيش مهمة بالرقم ' + id;
+  if (j.kind === 'plan') {
+    const plan = Array.isArray(j.plan) ? j.plan : [];
+    const lines = plan.map(s => s.n + ') ' + s.title + ' [' + (s.kind === 'external' ? 'خارجية' : 'قراءة') + '] — ' + (s.status === 'ok' ? 'تمام' : s.status === 'awaiting' ? 'مستنية موافقتك' : s.status === 'approved' ? 'اتوافق عليها' : s.status === 'error' ? ('فشل: ' + s.err) : 'لسه')).join('\n');
+    const ju = j.attempts || {};
+    return '🗺️ خطة ' + j.id + '\nالحالة: ' + j.status + '\nالهدف: ' + j.query + '\n\n' + lines + (ju._need ? '\n\n⛔ محتاج موافقة على: ' + ju._need.action + ' — الهدف: ' + ju._need.target : '');
+  }
   const steps = j.steps || [];
   const lines = steps.map((s, i) => (i + 1) + ') ' + s.name + ' — ' + (s.status === 'ok' ? ('تمام، ' + (s.hits || []).length + ' نتيجة، ' + s.ms + 'ms') : s.status === 'error' ? ('فشل: ' + s.err) : 'لسه')).join('\n');
   const lg = (j.log || []).map(x => (x.at || '').slice(11, 19) + ' — ' + x.step + ' — محاولة ' + x.attempt + (x.ok ? ' — نجحت (' + (x.n || 0) + ')' : ' — فشلت: ' + x.err)).join('\n');
   const ju = j.attempts || {};
   const usage = 'استهلاك المهمة: Tavily ' + (ju._tavily || 0) + ' كريدت — Gemini ' + (ju._gemini || 0) + ' نداء — توكنات: مدخل ' + (ju._tin || 0) + ' / مخرج ' + (ju._tout || 0);
   return '🧩 مهمة ' + j.id + '\nالحالة: ' + j.status + '\nالاستعلام: ' + j.query + '\n\n' + lines + '\n\nسجل المحاولات:\n' + (lg || '—') + '\n\n' + usage;
+}
+// ---------- phase 3: dynamic plan jobs with an approval gate ----------
+const EXTERNAL_RE = /(send|email|mail|whatsapp|telegram|message|sms|post|publish|deploy|release|pay|buy|order|book|subscribe|invite|share|delete|remove|refund|transfer|account|password|ابعت|ارسل|أرسل|رسالة|واتساب|تليجرام|انشر|ديبلوي|ادفع|اشتري|اطلب|احجز|اشترك|امسح|حول|حساب|باسورد|كلمة السر)/i;
+function parsePlanCommand(text) {
+  const m = String(text || '').trim().match(/^\/(?:plan|خطة|خطط)\s+([\s\S]+)$/i);
+  return m ? m[1].trim().slice(0, 900) : '';
+}
+function looksMultiStep(text) {
+  const t = String(text || '');
+  if (t.length < 140) return false;
+  const cues = (t.match(/(ثم|بعدها|بعد كده|وبعدين|بعد ذلك|خطوة|خطوات|أولا|أولاً|ثانيا|ثانياً|وبعد|\n\s*\d[\.\)-])/g) || []).length;
+  return cues >= 2;
+}
+async function planWrite(goal) {
+  const sys = 'أنت مخطط مهام. ترجع JSON بس، من غير أي كلام حواليه.';
+  const prompt = 'الهدف: ' + goal + '\n\n' +
+    'اكتب خطة من 2 لـ 6 خطوات تنفذ الهدف. كل خطوة: title قصير، kind إما "read" (قراءة أو حساب أو تحليل، من غير أي أثر خارجي) أو "external" (أي حاجة بتطلع برة: إرسال رسالة أو إيميل أو نشر أو دفع أو حجز أو ديبلوي أو تغيير إعدادات حساب)، action (وصف الفعل بالظبط)، target (الهدف بالظبط: الشخص أو الحساب أو المكان)، message (لو الخطوة إرسال: نص الرسالة اللي هتتبعت).\n' +
+    'الشكل المطلوب بالحرف: {"steps":[{"title":"...","kind":"read","action":"...","target":"..."}]}';
+  let arr = null;
+  for (let attempt = 0; attempt < 2 && !arr; attempt++) {
+    let txt = '';
+    try { txt = await callGemini(sys, [{ role: 'user', content: prompt }], null, false); } catch (e) { txt = ''; }
+    const m = String(txt || '').match(/\{[\s\S]*\}/);
+    if (!m) continue;
+    try { const obj = JSON.parse(m[0]); if (obj && Array.isArray(obj.steps) && obj.steps.length) arr = obj.steps; } catch (e) {}
+  }
+  if (!arr) arr = [{ title: 'تنفيذ الطلب', kind: 'read', action: 'تحليل الطلب وكتابة النتيجة', target: 'المستخدم' }];
+  return arr.slice(0, 6).map((s, i) => {
+    const action = String(s.action || s.title || '').slice(0, 200);
+    const target = String(s.target || '').slice(0, 200);
+    const kind = (String(s.kind || '') === 'external' || EXTERNAL_RE.test(action + ' ' + target + ' ' + String(s.title || ''))) ? 'external' : 'read';
+    return { n: i + 1, title: String(s.title || action).slice(0, 120), kind: kind, action: action, target: target, message: String(s.message || '').slice(0, 1500), status: 'pending', result: '', err: '' };
+  });
+}
+async function jobSavePlan(j) {
+  await pool.query('UPDATE research_jobs SET plan=$2,log=$3,status=$4,attempts=$5,updated_at=now() WHERE id=$1',
+    [j.id, JSON.stringify(j.plan || []), JSON.stringify(j.log || []), j.status, JSON.stringify(j.attempts || {})]);
+}
+async function jobAwaiting(chatId) {
+  const r = await pool.query("SELECT * FROM research_jobs WHERE chat_id=$1 AND status='awaiting_approval' AND updated_at > now() - interval '2 days' ORDER BY created_at DESC LIMIT 1", [String(chatId)]);
+  return r.rows[0] || null;
+}
+async function planCreate(chatId, goal) {
+  await jobTable();
+  const raw = String(goal || '').trim().slice(0, 900);
+  const pm = raw.match(/#pause:(\d+)/);
+  const pauseAt = pm ? parseInt(pm[1], 10) : null;
+  const g = raw.replace(/#\w+:\w+/g, '').trim();
+  const plan = await planWrite(g);
+  const id = crypto.randomBytes(4).toString('hex');
+  const attempts = {}; if (pauseAt != null) attempts._pauseAt = pauseAt;
+  await pool.query("INSERT INTO research_jobs(id,chat_id,query,steps,log,status,attempts,kind,plan) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    [id, String(chatId), g, JSON.stringify([]), JSON.stringify([]), 'running', JSON.stringify(attempts), 'plan', JSON.stringify(plan)]);
+  const lines = plan.map(s => s.n + ') ' + s.title + (s.kind === 'external' ? ' — خارجية (تحتاج موافقة)' : ' — قراءة/حساب')).join('\n');
+  await tgSend(chatId, '🗺️ خطة المهمة ' + id + ':\n' + g + '\n\n' + lines + '\n\nهبدأ بالخطوات اللي من غير أثر خارجي، وهقف قبل أي خطوة خارجية أطلب موافقتك.\nمتابعة: /jobstatus ' + id);
+  console.log('plan created', id, chatId, plan.length, 'pauseAt', pauseAt);
+  return id;
+}
+async function planStepExec(j, st, plan) {
+  const done = plan.filter(s => s.status === 'ok' && s.result).map(s => 'خطوة ' + s.n + ' (' + s.title + '): ' + String(s.result).slice(0, 600)).join('\n\n');
+  if (st.kind === 'external') {
+    const mm = String(st.target || '').match(/([0-9]{5,20})/);
+    const to = mm ? mm[1] : String(j.chat_id);
+    const body = st.message && st.message.length > 3 ? st.message : ('تنفيذ الخطوة ' + st.n + ': ' + st.action + (done ? '\n\n' + done : ''));
+    await tgSend(to, body);
+    console.log('plan external sent', j.id, st.n, to, body.length);
+    return 'اتبعت إلى ' + to + ' (' + body.length + ' حرف)';
+  }
+  const prompt = 'الهدف الكامل: ' + j.query + '\n\n' + (done ? 'اللي خلص قبل كده:\n' + done + '\n\n' : '') +
+    'الخطوة الحالية (' + st.n + '): ' + st.action + '\nنفذها واكتب النتيجة باختصار مفيد بالعربي، من غير مقدمات.';
+  const out = await callGemini('أنت منفذ مهام دقيق. تكتب بالعربي. ممنوع تدّعي إنك عملت حاجة خارجية.', [{ role: 'user', content: prompt }], null, false);
+  return String(out || '').trim().slice(0, 1500);
+}
+async function planRun(id, opts) {
+  const o = opts || {};
+  await jobTable();
+  const j = await jobGet(id);
+  if (!j) throw new Error('مفيش مهمة بالرقم ده');
+  const plan = Array.isArray(j.plan) ? j.plan : [];
+  const att = j.attempts || {};
+  if (o.resume) att._resume = 1;
+  j.log = j.log || [];
+  const okCount = () => plan.filter(s => s.status === 'ok').length;
+  const shouldPause = () => (att._pauseAt != null && !att._resume && okCount() >= att._pauseAt);
+  j.status = 'running'; j.plan = plan; j.attempts = att;
+  if (shouldPause()) {
+    j.status = 'paused'; await jobSavePlan(j);
+    console.log('plan paused', j.id, 'after', att._pauseAt);
+    return j;
+  }
+  for (let i = 0; i < plan.length; i++) {
+    const st = plan[i];
+    if (st.status === 'ok') continue;
+    if (st.kind === 'external' && st.status !== 'approved') {
+      st.status = 'awaiting';
+      j.status = 'awaiting_approval';
+      const line = '⛔ وقفت قبل خطوة خارجية (' + st.n + ' من ' + plan.length + '): ' + st.action + '\nالهدف بالظبط: ' + (st.target || j.chat_id) + '\nمكملش غير لما توافق. رد «موافق» عشان أكمل، أو «الغي» عشان أوقف المهمة.';
+      att._need = { n: st.n, action: st.action, target: st.target || String(j.chat_id), text: line };
+      j.attempts = att; j.plan = plan; await jobSavePlan(j);
+      await tgSend(j.chat_id, line);
+      console.log('plan awaiting approval', j.id, st.n, String(st.action).slice(0, 40));
+      return j;
+    }
+    const t0 = Date.now();
+    try {
+      st.result = await planStepExec(j, st, plan);
+      st.status = 'ok'; st.ms = Date.now() - t0; st.err = '';
+      j.log.push({ step: 'p' + st.n, ok: true, ms: st.ms, at: new Date().toISOString() });
+    } catch (e) {
+      st.status = 'error'; st.err = String((e && e.message) || e).slice(0, 140); st.ms = Date.now() - t0;
+      j.log.push({ step: 'p' + st.n, err: st.err, at: new Date().toISOString() });
+    }
+    j.plan = plan; await jobSavePlan(j);
+    console.log('plan step', j.id, st.n, st.status, st.ms || 0);
+    if (shouldPause()) {
+      j.status = 'paused'; j.plan = plan; j.attempts = att; await jobSavePlan(j);
+      console.log('plan paused', j.id, 'after', att._pauseAt);
+      return j;
+    }
+  }
+  j.status = plan.some(s => s.status === 'error') ? 'partial' : 'done';
+  j.plan = plan; await jobSavePlan(j);
+  const done = plan.map(s => s.n + ') ' + s.title + ' — ' + (s.status === 'ok' ? 'تمام' : 'فشل: ' + s.err)).join('\n');
+  const last = plan.slice().reverse().find(s => s.status === 'ok' && s.result);
+  await tgSend(j.chat_id, '✅ المهمة ' + j.id + ' خلصت (' + j.status + ')\n' + done + (last ? '\n\nآخر نتيجة:\n' + String(last.result).slice(0, 800) : ''));
+  console.log('plan done', j.id, j.status);
+  return j;
+}
+async function handleApproval(chatId, text) {
+  const t = String(text || '').trim();
+  const yes = /^(\/موافق|موافق|اوافق|أوافق|approve)$/i.test(t);
+  const no = /^(\/الغي|الغي|ألغي|الغاء|cancel)$/i.test(t);
+  if (!yes && !no) return false;
+  const j = await jobAwaiting(chatId);
+  if (!j) return false;
+  const plan = Array.isArray(j.plan) ? j.plan : [];
+  if (no) {
+    plan.forEach(s => { if (s.status === 'awaiting') s.status = 'canceled'; });
+    j.status = 'canceled'; j.plan = plan; await jobSavePlan(j);
+    await tgSend(chatId, '🛑 وقفت المهمة ' + j.id + '.');
+    console.log('plan canceled', j.id);
+    return true;
+  }
+  const st = plan.find(s => s.status === 'awaiting');
+  if (st) st.status = 'approved';
+  j.status = 'running';
+  j.plan = plan;
+  j.attempts = Object.assign({}, j.attempts || {}, { _resume: 1 });
+  await jobSavePlan(j);
+  await tgSend(chatId, '👍 تمام، كملت من الخطوة ' + (st ? st.n : '') + '.');
+  console.log('plan approved', j.id, st ? st.n : 0);
+  planRun(j.id, { resume: true }).catch(e => console.error('plan resume fail', j.id, e.message));
+  return true;
 }
 function parseResearchCommand(text) {
   const m = String(text || '').trim().match(/^\/(?:research|بحث)\s+([\s\S]+)$/i);
@@ -1457,6 +1619,15 @@ app.post('/admin/run', (req, res) => {
   const chatId = String((req.body && req.body.chatId) || '').trim();
   const text = String((req.body && req.body.text) || '').slice(0, 4000);
   if (!/^-?[0-9]{5,20}$/.test(chatId) || text.length < 10) return res.status(400).json({ error: 'bad input' });
+  const planAsk = parsePlanCommand(text);
+  if (planAsk) {
+    (async () => { try { const id = await planCreate(chatId, planAsk); planRun(id, { resume: true }).catch(e => console.error('admin plan fail', e.message)); } catch (e) { console.error('admin plan create fail', e.message); } })();
+    return res.json({ ok: true, chatId: chatId, mode: 'plan' });
+  }
+  if (/^(\/موافق|موافق|اوافق|أوافق|approve|\/الغي|الغي|ألغي|الغاء|cancel)$/i.test(text.trim())) {
+    handleApproval(chatId, text).then(hit => console.log('admin approval', hit)).catch(e => console.error('admin approval fail', e.message));
+    return res.json({ ok: true, chatId: chatId, mode: 'approval' });
+  }
   const jobAsk = parseJobCommand(text);
   if (jobAsk) { jobCreate(chatId, jobAsk).then(id => jobRun(id)).catch(e => console.error('admin job fail', e.message)); return res.json({ ok: true, chatId: chatId, mode: 'job' }); }
   const jobStatusReq = text.trim().match(/^\/jobstatus\s+([A-Za-z0-9]{4,})$/i);
@@ -1491,6 +1662,13 @@ app.post('/admin/chat', (req, res) => {
       return res.status(500).json({ ok: false, model: model || MODEL, ms: Date.now() - t0, error: String(e.message || e).slice(0, 200) });
     }
   })();
+});
+app.get('/admin/jobs', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const chat = String(req.query.chat || '');
+  const q = chat ? "SELECT id,chat_id,kind,status,query,created_at,updated_at FROM research_jobs WHERE chat_id=$1 ORDER BY created_at DESC LIMIT 5" : "SELECT id,chat_id,kind,status,query,created_at,updated_at FROM research_jobs ORDER BY created_at DESC LIMIT 10";
+  pool.query(q, chat ? [chat] : []).then(r => res.json({ rows: r.rows })).catch(e => { console.error('admin jobs', e.message); res.status(500).json({ error: 'db' }); });
 });
 app.get('/admin/cache', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
@@ -1543,6 +1721,19 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     } catch (e) { console.error(channel, 'stt', e.status, e.message); }
   }
   const text = (rawText || '').trim();
+  if (channel === 'tg' && text && !mediaAtt) {
+    const took = await handleApproval(uid, text).catch(e => { console.log('approval fail', String(e.message || e).slice(0, 60)); return false; });
+    if (took) return;
+    const planGoal = parsePlanCommand(text) || (looksMultiStep(text) ? text : '');
+    if (planGoal && !u.pending) {
+      try {
+        const pid = await planCreate(uid, planGoal);
+        await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', '🗺️ خطة المهمة ' + pid]);
+        planRun(pid, { resume: true }).catch(e => console.error('plan run fail', pid, e.message));
+        return;
+      } catch (e) { console.error('plan create fail', String(e.message || e).slice(0, 80)); }
+    }
+  }
   if (u.pending === 'audio' && heard && text) {
     await pool.query(`UPDATE ${cfg.users} SET pending=NULL WHERE ${cfg.idCol}=$1`, [uid]);
     const rep = '🎧 نص اللي قلته:\n' + text;
