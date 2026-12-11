@@ -176,7 +176,7 @@ async function callGemini(system, history, attach, useSearch, modelName) {
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
-    generationConfig: { temperature: 0.8, maxOutputTokens: 4096 },
+    generationConfig: { temperature: 0.8, maxOutputTokens: 8192 },
     safetySettings: ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT']
       .map(category => ({ category, threshold: 'BLOCK_NONE' })),
   };
@@ -188,8 +188,27 @@ async function callGemini(system, history, attach, useSearch, modelName) {
   if (!r.ok && useSearch) return callGemini(system, history, attach, false, modelName);
   if (!r.ok) { const e = new Error((j.error && j.error.message) || 'gemini error'); e.status = r.status; throw e; }
   const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
-  const text = parts ? parts.map(p => p.text || '').join('') : '';
+  let text = parts ? parts.map(p => p.text || '').join('') : '';
   if (!text) throw new Error('EMPTY');
+  let fin = (j.candidates && j.candidates[0] && j.candidates[0].finishReason) || '';
+  for (let more = 0; fin === 'MAX_TOKENS' && more < 3; more++) {
+    const cont = contents.concat([
+      { role: 'model', parts: [{ text: text }] },
+      { role: 'user', parts: [{ text: 'كمّل من آخر حرف بالظبط. ممنوع أي تكرار وممنوع أي تعليق أو اعتذار، كمل الكود لحد آخر سطر.' }] },
+    ]);
+    const b2 = Object.assign({}, body, { contents: cont });
+    const r2 = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName || MODEL}:generateContent`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(b2),
+    });
+    const j2 = await r2.json().catch(() => ({}));
+    if (!r2.ok) break;
+    const p2 = j2.candidates && j2.candidates[0] && j2.candidates[0].content && j2.candidates[0].content.parts;
+    const t2 = p2 ? p2.map(p => p.text || '').join('') : '';
+    if (!t2) break;
+    text += t2;
+    fin = (j2.candidates && j2.candidates[0] && j2.candidates[0].finishReason) || '';
+    console.log('gemini continue', more + 1, text.length, fin);
+  }
   RUN_STATS.gemini++;
   const um = j.usageMetadata || {};
   RUN_STATS.tin += Number(um.promptTokenCount || 0);
@@ -1954,6 +1973,20 @@ function stripUnverifiedLinks(reply, ctx) {
 }
 const TASK_JOB_RE = /(تقرير|بحث|خطّط|خطط|نفّذ|خطة)/;
 const TASK_DELIVER_RE = /(ابعتلي|سلّمني|لما تخلص|ابعتلى)/;
+function codeFileFor(reply) {
+  if (!reply || typeof reply !== 'string') return null;
+  const blocks = Array.from(reply.matchAll(/```([a-zA-Z0-9+#-]*)\n([\s\S]*?)```/g));
+  if (!blocks.length) return null;
+  const code = blocks.map(b => b[2]).join('\n\n').replace(/\s+$/, '');
+  const lines = code.split('\n').length;
+  if (lines < 40) return null;
+  const lang = String(blocks[0][1] || '').toLowerCase();
+  const ext = { js: 'js', javascript: 'js', ts: 'ts', typescript: 'ts', python: 'py', py: 'py', html: 'html', css: 'css', json: 'json', bash: 'sh', sh: 'sh', shell: 'sh', sql: 'sql', java: 'java', kotlin: 'kt', php: 'php', c: 'c', cpp: 'cpp', go: 'go', rust: 'rs', yaml: 'yml', yml: 'yml', dart: 'dart', swift: 'swift' }[lang] || 'txt';
+  const name = 'code-' + Date.now().toString(36) + '.' + ext;
+  const prose = reply.replace(/```[a-zA-Z0-9+#-]*\n[\s\S]*?```/g, '').trim();
+  const note = (prose ? prose.slice(0, 500) + '\n\n' : '') + 'الكود كامل في الملف ده: ' + name + ' (' + lines + ' سطر).';
+  return { buf: Buffer.from(code + '\n', 'utf8'), name: name, note: note };
+}
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cfg = BOT_CHANNELS[channel];
   const uid = String(userId);
@@ -2193,7 +2226,19 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       .catch(e => console.log('tg mem count fail', String(e.message || e).slice(0, 60)));
   }
   const wantVoice = false;
-  await send(uid, reply);
+  const cf = channel === 'tg' ? codeFileFor(reply) : null;
+  if (cf) {
+    try {
+      await tgSendDocument(uid, cf.buf, cf.name, cf.note.slice(0, 1000));
+      console.log('code file sent', uid, cf.name, cf.buf.length, 'bytes');
+      await send(uid, 'الكود كامل في الملف اللي فوق 👆');
+    } catch (e) {
+      console.error('code file send fail', e.message);
+      await send(uid, reply);
+    }
+  } else {
+    await send(uid, reply);
+  }
   if (wantVoice && (sendVoice || sendAudio)) {
     const t0 = Date.now();
     const deliver = (buf, mime) => (sendVoice ? sendVoice(uid, buf, mime, reply.slice(0, 900)) : sendAudio(uid, buf, reply.slice(0, 900)));
