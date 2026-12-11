@@ -1101,8 +1101,8 @@ async function reviewRun(kind, body, sources) {
     (hasSrc ? 'المصادر المتاحة (كل مصدر برقمه ولينكه ونصه):\n' + digest + '\n\n' : 'مفيش مصادر خارجية مرفقة مع المخرج ده.\n\n') +
     'المخرج المطلوب مراجعته:\n' + String(body).slice(0, 6000) + '\n\n' +
     'راجع المخرج وقارنه بالمصادر. طلّع JSON بالشكل ده بالحرف:\n' +
-    '{"confidence":"high|medium|low","summary":"سطر واحد","proven":[{"claim":"...","source":"[رقم] لينك"}],"unproven":[{"claim":"...","why":"...","report_value":"...","source_value":"...","report_source":"[رقم]","source_source":"[رقم]"}],"contradictions":[{"report_value":"...","report_source":"[رقم]","source_value":"...","source_source":"[رقم]"}],"internal":[{"fact":"...","value_a":"...","where_a":"الجملة زي ما هي","value_b":"...","where_b":"الجملة زي ما هي"}]}\n' +
-    'قواعد: (1) أي رقم أو إصدار أو سعر أو تاريخ في المخرج لازم يطابق حرفيًا نفس الرقم في مصدر مرفق، وإلا فهو unproven. (2) لو رقم في المخرج يخالف رقم في مصدر: حطه في contradictions واكتب القيمتين ورقم كل مصدر. (3) لو مفيش مصادر: أي claim محتاج مصدر خارجي يتحط unproven بسبب «مفيش مصدر مرفق»، والثقة متبقاش high. (4) ممنوع تزويد أي معلومة مش في المخرج. (5) proven لازم يكون فيه رقم مصدر أو لينك. (6) قارن المخرج بنفسه كمان: لو نفس الحقيقة اتقالت بقيمتين مختلفتين في مكانين (نفس الإصدار أو السعر أو العدد بقيمتين)، حطها في internal بالشكل {"fact":"...","value_a":"...","where_a":"نص الجملة زي ما هي","value_b":"...","where_b":"نص الجملة زي ما هي"}، واعتبر القيمتين غير مثبتين لحد ما المصادر تحسم، والثقة متبقاش high.';
+    '{"confidence":"high|medium|low","summary":"سطر واحد","proven":[{"claim":"...","source":"[رقم] لينك"}],"unproven":[{"claim":"...","why":"...","report_value":"...","source_value":"...","report_source":"[رقم]","source_source":"[رقم]"}],"contradictions":[{"report_value":"...","report_source":"[رقم]","source_value":"...","source_source":"[رقم]"}]}\n' +
+    'قواعد: (1) أي رقم أو إصدار أو سعر أو تاريخ في المخرج لازم يطابق حرفيًا نفس الرقم في مصدر مرفق، وإلا فهو unproven. (2) لو رقم في المخرج يخالف رقم في مصدر: حطه في contradictions واكتب القيمتين ورقم كل مصدر. (3) لو مفيش مصادر: أي claim محتاج مصدر خارجي يتحط unproven بسبب «مفيش مصدر مرفق»، والثقة متبقاش high. (4) ممنوع تزويد أي معلومة مش في المخرج. (5) proven لازم يكون فيه رقم مصدر أو لينك. (6) ارجع كل التعارضات الداخلية اللي تلاقيها في نفس الرد، مش واحد بس: كل حقيقة اتقالت بقيمتين مختلفتين لازم تتحط في internal لوحدها، و where_a و where_b لازم يكونوا نص جملتين مختلفتين فعلاً زي ما هما في المخرج (ممنوع تحط نفس الجملة في الاتنين؛ لو الجملة واحدة يبقى مفيش تعارض ومتحطهاش). (6ب) لو مفيش مصادر مرفقة: ما تحطش لينكات ولا أسامي أدوات ولا لينكات مواقع في unproven؛ ركز على الأرقام والتواريخ والادعاءات المادية اللي محتاجة مصدر. (6ج) قارن المخرج بنفسه كمان: لو نفس الحقيقة اتقالت بقيمتين مختلفتين في مكانين (نفس الإصدار أو السعر أو العدد بقيمتين)، حطها في internal بالشكل {"fact":"...","value_a":"...","where_a":"نص الجملة زي ما هي","value_b":"...","where_b":"نص الجملة زي ما هي"}، واعتبر القيمتين غير مثبتين لحد ما المصادر تحسم، والثقة متبقاش high.';
   let obj = null;
   for (let i = 0; i < 2 && !obj; i++) {
     let txt = '';
@@ -1112,7 +1112,7 @@ async function reviewRun(kind, body, sources) {
   if (!obj) return { status: 'unavailable', confidence: '', summary: '', proven: [], unproven: [], contradictions: [], internal: [] };
   const conf = String(obj.confidence || '').toLowerCase();
   const unp = (Array.isArray(obj.unproven) ? obj.unproven : []).slice(0, 8).map(x => ({ claim: String(x.claim || '').slice(0, 220), why: String(x.why || '').slice(0, 200), rv: String(x.report_value || '').slice(0, 120), sv: String(x.source_value || '').slice(0, 120), rs: String(x.report_source || '').slice(0, 60), ss: String(x.source_source || '').slice(0, 60) }));
-  const intl = (Array.isArray(obj.internal) ? obj.internal : []).slice(0, 6).map(x => ({ fact: String(x.fact || '').slice(0, 140), a: String(x.value_a || '').slice(0, 120), wa: String(x.where_a || '').slice(0, 220), b: String(x.value_b || '').slice(0, 120), wb: String(x.where_b || '').slice(0, 220) }));
+  const intl = (Array.isArray(obj.internal) ? obj.internal : []).slice(0, 10).map(x => ({ fact: String(x.fact || '').slice(0, 140), a: String(x.value_a || '').slice(0, 120), wa: String(x.where_a || '').slice(0, 220), b: String(x.value_b || '').slice(0, 120), wb: String(x.where_b || '').slice(0, 220) }));
   const con = (Array.isArray(obj.contradictions) ? obj.contradictions : []).slice(0, 6).map(x => ({ rv: String(x.report_value || '').slice(0, 120), rs: String(x.report_source || '').slice(0, 60), sv: String(x.source_value || '').slice(0, 120), ss: String(x.source_source || '').slice(0, 60) }));
   return {
     status: (unp.length || con.length || intl.length) ? 'issues' : 'clean',
@@ -1121,7 +1121,8 @@ async function reviewRun(kind, body, sources) {
     summary: String(obj.summary || '').slice(0, 300),
     proven: (Array.isArray(obj.proven) ? obj.proven : []).slice(0, 6).map(x => ({ claim: String(x.claim || '').slice(0, 220), source: String(x.source || '').slice(0, 160) })),
     unproven: unp,
-    contradictions: con
+    contradictions: con,
+    hasSrc: hasSrc
   };
 }
 function reviewSection(r) {
@@ -1137,8 +1138,12 @@ function reviewSection(r) {
     for (const c of r.contradictions) lines.push('• المخرج بيقول «' + c.rv + '» ' + (c.rs ? '(' + c.rs + ') ' : '') + 'والمصدر بيقول «' + c.sv + '» ' + (c.ss ? '(' + c.ss + ') ' : '') + '— غير مثبت');
   }
   if (r.unproven.length) {
-    lines.push('❓ غير مثبت:');
-    for (const u of r.unproven) lines.push('• ' + u.claim + (u.why ? ' — ' + u.why : '') + (u.sv ? ' (المصدر بيقول: ' + u.sv + (u.ss ? ' ' + u.ss : '') + ')' : ''));
+    if (r.hasSrc === false) {
+      lines.push('❓ غير مثبت: الرد ده مفيش معاه مصادر أرفقها أراجعها، فالأرقام والتواريخ والأسماء فيه محتاجة تأكيد من مصدر (' + r.unproven.length + ' عنصر).');
+    } else {
+      lines.push('❓ غير مثبت:');
+      for (const u of r.unproven) lines.push('• ' + u.claim + (u.why ? ' — ' + u.why : '') + (u.sv ? ' (المصدر بيقول: ' + u.sv + (u.ss ? ' ' + u.ss : '') + ')' : ''));
+    }
   }
   if (r.proven.length) {
     lines.push('✅ مثبت من المصادر:');
@@ -1168,15 +1173,17 @@ async function deepResearchV2(topic, opts) {
   const { sources, corpus, trace, officialCount, communityCount } = await researchCollect(topic, queries, note);
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   if (Array.isArray(o.extraSources) && o.extraSources.length) {
+    let extraBlock = '';
     for (const u of o.extraSources.slice(0, 3)) {
       try {
         const extraText = await readUrlText(u, 3000);
         const n = sources.length + 1;
         sources.push({ n: n, title: String(u).slice(0, 120), url: u, text: '', opened: true, chars: String(extraText).length, score: 0, err: '' });
-        corpus += '\n[' + n + '] ' + u + '\n' + String(extraText).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
+        extraBlock += '\n[' + n + '] ' + u + '\n' + String(extraText).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
         console.log('research extra source', u, String(extraText).length);
       } catch (e) { console.error('research extra source fail', u, e.message); }
     }
+    if (extraBlock) corpus = extraBlock + corpus;
   }
   if (!corpus) throw new Error('لقيت مصادر بس مقدرتش اقرا محتواها');
   const accessed = researchDay();
