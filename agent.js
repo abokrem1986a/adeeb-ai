@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 module.exports = function registerAgent(app, deps) {
   const { pool, tgSend } = deps;
+  const cuStep = deps.cuStep;
   const ready = pool.query(`
     CREATE TABLE IF NOT EXISTS agents (
       id SERIAL PRIMARY KEY, machine TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
@@ -17,6 +18,9 @@ module.exports = function registerAgent(app, deps) {
       id SERIAL PRIMARY KEY, agent_id INT REFERENCES agents(id) ON DELETE CASCADE,
       direction TEXT NOT NULL, name TEXT NOT NULL, mime TEXT, bytes BYTEA,
       created_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS agent_asks (
+      id SERIAL PRIMARY KEY, agent_id INT, chat_id TEXT, text TEXT, kind TEXT,
+      status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS agent_reports (
       id SERIAL PRIMARY KEY, agent_id INT REFERENCES agents(id) ON DELETE CASCADE,
       machine TEXT, report TEXT NOT NULL, delivered BOOLEAN NOT NULL DEFAULT false,
@@ -129,6 +133,47 @@ module.exports = function registerAgent(app, deps) {
     }
     res.json({ ok: true, stored: true });
   });
+  // vision step for computer use: the model looks at a screenshot and picks one action
+  app.post('/api/agent/cu-step', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    if (typeof cuStep !== 'function') return res.json({ error: 'cu not configured on server' });
+    try {
+      const out = await cuStep(req.body || {});
+      return res.json(out);
+    } catch (e) {
+      console.error('cu-step', e && e.message);
+      return res.json({ error: String((e && e.message) || e).slice(0, 200) });
+    }
+  });
+  // mid-run approval: send buttons to the owner chat, agent polls the answer
+  app.post('/api/agent/confirm', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    await ready;
+    const text = String((req.body && req.body.text) || '').slice(0, 900);
+    if (!text) return res.status(400).json({ error: 'empty' });
+    const chatId = await ownerChat(a.id);
+    if (!chatId) return res.status(409).json({ error: 'no owner chat' });
+    const ins = await pool.query("INSERT INTO agent_asks(agent_id,chat_id,text,kind) VALUES($1,$2,$3,$4) RETURNING id", [a.id, chatId, text, String((req.body && req.body.kind) || 'cu').slice(0, 20)]);
+    const id = ins.rows[0].id;
+    try {
+      await tgSend(chatId, '⚠️ ' + text, { reply_markup: { inline_keyboard: [[{ text: '✅ موافق', callback_data: 'cuok:' + id }, { text: '❌ لأ', callback_data: 'cuno:' + id }]] } });
+    } catch (e) {
+      return res.status(500).json({ error: String((e && e.message) || e).slice(0, 120), id });
+    }
+    return res.json({ ok: true, id });
+  });
+  app.get('/api/agent/confirm', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    await ready;
+    const r = await pool.query('SELECT id,status FROM agent_asks WHERE id=$1 AND agent_id=$2', [Number(req.query.id), a.id]);
+    return res.json(r.rows[0] || { status: 'unknown' });
+  });
+  async function decideAsk(id, yes) {
+    await ready;
+    const r = await pool.query("UPDATE agent_asks SET status=$2 WHERE id=$1 AND status='pending' RETURNING id,chat_id", [Number(id), yes ? 'yes' : 'no']);
+    return r.rows[0] || null;
+  }
+
   app.post('/admin/agent-publish', async (req, res) => {
     const want = process.env.ADMIN_TOKEN || '';
     if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
@@ -199,9 +244,11 @@ module.exports = function registerAgent(app, deps) {
     const fd = new FormData();
     fd.append('chat_id', String(chatId));
     if (caption) fd.append('caption', String(caption).slice(0, 900));
-    fd.append('document', new Blob([buf]), String(name || 'file.bin').slice(0, 120));
-    const r = await fetch('https://api.telegram.org/bot' + token + '/sendDocument', { method: 'POST', body: fd });
-    if (!r.ok) { const t = await r.text().catch(() => ''); throw new Error('sendDocument ' + r.status + ' ' + t.slice(0, 120)); }
+    const isImg = /\.(jpe?g|png)$/i.test(String(name || ''));
+    fd.append(isImg ? 'photo' : 'document', new Blob([buf]), String(name || 'file.bin').slice(0, 120));
+    const api = isImg ? 'sendPhoto' : 'sendDocument';
+    const r = await fetch('https://api.telegram.org/bot' + token + '/' + api, { method: 'POST', body: fd });
+    if (!r.ok) { const t = await r.text().catch(() => ''); throw new Error(api + ' ' + r.status + ' ' + t.slice(0, 120)); }
   }
 
   // agent -> chat: a file produced on the machine
@@ -249,5 +296,5 @@ module.exports = function registerAgent(app, deps) {
     res.json({ name: r.rows[0].name, content_base64: Buffer.from(r.rows[0].bytes).toString('base64') });
   });
 
-  return { ready, register, online, queue, approve, stopAll, pending, ownerChat, acceptFile, cancel, list, remove };
+  return { ready, register, online, queue, approve, stopAll, pending, ownerChat, acceptFile, cancel, list, remove, decideAsk };
 };

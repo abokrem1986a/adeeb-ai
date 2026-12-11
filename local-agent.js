@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.8.2';
+const VERSION = '1.9.1';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -161,6 +161,208 @@ async function sendReport(connected) {
   try { fs.writeFileSync(path.join(DIR, '.agent-report-hash'), reportHash()); } catch (e) { log('hash write failed: ' + e.message); }
   return text;
 }
+
+// ===================== Computer Use (CU) — vision + real input =====================
+const CU_DIR = path.join(DIR, '.cu');
+const CU_PS1 = path.join(CU_DIR, 'cu.ps1');
+const CU_PS = "param([string]$Op='shot',[int]$X=0,[int]$Y=0,[int]$X2=0,[int]$Y2=0,[string]$Text='',[string]$Key='',[int]$Amount=3,[string]$Target='',[string]$Out='')\n$ErrorActionPreference = 'Stop'\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\nAdd-Type -Namespace CU -Name N -MemberDefinition @'\n[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();\n[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);\n[DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, System.UIntPtr e);\n[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(System.IntPtr h);\n[DllImport(\"user32.dll\")] public static extern bool ShowWindow(System.IntPtr h, int c);\n[DllImport(\"user32.dll\")] public static extern System.IntPtr GetForegroundWindow();\n'@\n[CU.N]::SetProcessDPIAware() | Out-Null\n\nfunction DoShot($outPath) {\n  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n  $bmp = New-Object System.Drawing.Bitmap $vs.Width, $vs.Height\n  $g = [System.Drawing.Graphics]::FromImage($bmp)\n  $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size)\n  $maxW = 1440\n  $iw = [Math]::Min($maxW, $vs.Width)\n  $ih = [int][Math]::Round($vs.Height * $iw / $vs.Width)\n  $sm = New-Object System.Drawing.Bitmap $iw, $ih\n  $g2 = [System.Drawing.Graphics]::FromImage($sm)\n  $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic\n  $g2.DrawImage($bmp, 0, 0, $iw, $ih)\n  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }\n  $ep = New-Object System.Drawing.Imaging.EncoderParameters 1\n  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72\n  $sm.Save($outPath, $codec, $ep)\n  $g.Dispose(); $g2.Dispose(); $bmp.Dispose(); $sm.Dispose()\n  $fg = [CU.N]::GetForegroundWindow()\n  $sb = New-Object System.Text.StringBuilder 512\n  $null = [void][CU.N]::GetForegroundWindow()\n  $title = ''\n  try {\n    $p = Get-Process | Where-Object { $_.MainWindowHandle -eq $fg } | Select-Object -First 1\n    if ($p) { $title = $p.ProcessName + ' :: ' + $p.MainWindowTitle }\n  } catch {}\n  return \"$($vs.Width)x$($vs.Height)|$($iw)x$($ih)|$title\"\n}\n\nswitch ($Op) {\n  'shot' { DoShot $Out }\n  'move' { [CU.N]::SetCursorPos($X, $Y) | Out-Null; \"OK\" }\n  'click' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'dclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    1..2 | ForEach-Object {\n      [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 35\n      [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 80\n    }\n    \"OK\"\n  }\n  'rclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0008, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0010, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'drag' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 80\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    $steps = 14\n    for ($i = 1; $i -le $steps; $i++) {\n      $nx = [int]($X + ($X2 - $X) * $i / $steps)\n      $ny = [int]($Y + ($Y2 - $Y) * $i / $steps)\n      [CU.N]::SetCursorPos($nx, $ny) | Out-Null\n      Start-Sleep -Milliseconds 25\n    }\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'scroll' {\n    $d = -120 * $Amount\n    [CU.N]::mouse_event(0x0800, 0, 0, $d, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'type' {\n    Set-Clipboard -Value $Text\n    Start-Sleep -Milliseconds 180\n    [System.Windows.Forms.SendKeys]::SendWait('^v')\n    \"OK\"\n  }\n  'key' {\n    [System.Windows.Forms.SendKeys]::SendWait($Key)\n    \"OK\"\n  }\n  'focus' {\n    $p = Get-Process | Where-Object { $_.MainWindowTitle -and ($_.MainWindowTitle -match $Target -or $_.ProcessName -match $Target) } | Select-Object -First 1\n    if (-not $p) { \"NOTFOUND\" }\n    else {\n      [CU.N]::ShowWindow($p.MainWindowHandle, 9) | Out-Null\n      [CU.N]::SetForegroundWindow($p.MainWindowHandle) | Out-Null\n      \"OK|\" + $p.ProcessName + ' :: ' + $p.MainWindowTitle\n    }\n  }\n  'launch' {\n    $cands = @()\n    switch -Regex ($Target) {\n      '^(chrome|\u0643\u0631\u0648\u0645|\u062c\u0648\u062c\u0644 \u0643\u0631\u0648\u0645)$' { $cands = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\", \"$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe\") }\n      '^(edge|\u0625\u064a\u062f\u062c|\u0627\u062f\u062c|\u0627\u064a\u062f\u062c|msedge)$' { $cands = @(\"$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe\", \"${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe\") }\n      '^(explorer|\u0645\u0633\u062a\u0643\u0634\u0641)$' { $cands = @(\"C:\\Windows\\explorer.exe\") }\n      default { $cands = @() }\n    }\n    $exe = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1\n    if ($exe) { Start-Process -FilePath $exe; \"OK|$exe\" }\n    elseif ($Target -match '^(https?://|www\\.)') { Start-Process $Target; \"OK|$Target\" }\n    else { Start-Process $Target; \"OK|$Target\" }\n  }\n  'windows' {\n    (Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -First 30 | ForEach-Object { $_.ProcessName + ' :: ' + $_.MainWindowTitle }) -join \"`n\"\n  }\n  'info' {\n    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n    \"screen=$($vs.Width)x$($vs.Height) user=$env:USERNAME host=$env:COMPUTERNAME ps=$($PSVersionTable.PSVersion)\"\n  }\n  default { \"ERR unknown op $Op\" }\n}\n";
+const CU_MAX_STEPS = Number(process.env.CU_MAX_STEPS || 22);
+const CU_DRY = process.env.CU_DRY === '1';
+let cuPrepared = false;
+
+function cuPrep() {
+  if (cuPrepared) return;
+  try { fs.mkdirSync(CU_DIR, { recursive: true }); } catch (e) {}
+  try { fs.writeFileSync(CU_PS1, CU_PS, 'utf8'); } catch (e) { log('cu ps1 write: ' + e.message); }
+  cuPrepared = true;
+}
+
+function cuPS(args) {
+  cuPrep();
+  const isWin = process.platform === 'win32';
+  const exe = isWin ? 'powershell.exe' : 'pwsh';
+  const full = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', CU_PS1].concat(args);
+  return new Promise(resolve => {
+    execFile(exe, full, { cwd: CU_DIR, timeout: 70000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      resolve({ ok: !err, out: String(stdout || '').trim(), err: (String(stderr || '').trim() || (err ? String(err.message || '') : '')) });
+    });
+  });
+}
+
+async function cuGet(p) {
+  const r = await fetch(BASE + p, { headers: { 'x-agent-token': TOKEN } });
+  if (!r.ok) throw new Error(p + ' ' + r.status);
+  return r.json();
+}
+
+const CU_KEYS = {
+  enter: '{ENTER}', return: '{ENTER}', tab: '{TAB}', esc: '{ESC}', escape: '{ESC}',
+  space: ' ', backspace: '{BACKSPACE}', delete: '{DELETE}', del: '{DELETE}',
+  up: '{UP}', down: '{DOWN}', left: '{LEFT}', right: '{RIGHT}',
+  home: '{HOME}', end: '{END}', pgup: '{PGUP}', pgdn: '{PGDN}', pageup: '{PGUP}', pagedown: '{PGDN}',
+  'ctrl+l': '^l', 'ctrl+t': '^t', 'ctrl+w': '^w', 'ctrl+a': '^a', 'ctrl+c': '^c', 'ctrl+v': '^v',
+  'ctrl+x': '^x', 'ctrl+z': '^z', 'ctrl+s': '^s', 'ctrl+f': '^f', 'ctrl+n': '^n', 'ctrl+r': '^r',
+  'ctrl+shift+t': '^+t', 'alt+f4': '%{F4}', 'alt+tab': '%{TAB}', 'alt+left': '%{LEFT}', 'alt+right': '%{RIGHT}',
+  'shift+tab': '+{TAB}', 'ctrl+plus': '^{ADD}', 'ctrl+minus': '^{SUBTRACT}'
+};
+function cuKeyToken(k) {
+  const s = String(k || '').toLowerCase().trim();
+  if (CU_KEYS[s]) return CU_KEYS[s];
+  if (/^f([1-9]|1[0-2])$/.test(s)) return '{' + s.toUpperCase() + '}';
+  if (s.length === 1) return s;
+  return '';
+}
+
+async function cuShot() {
+  const f = path.join(CU_DIR, 'shot.jpg');
+  if (process.env.CU_SHOT_FILE) {
+    try { cuPrep(); fs.copyFileSync(process.env.CU_SHOT_FILE, f); } catch (e) { return { error: 'test shot: ' + e.message }; }
+    return { file: f, sw: 1920, sh: 1080, w: 1440, h: 810, title: 'test window', bytes: 1 };
+  }
+  const r = await cuPS(['-Op', 'shot', '-Out', f]);
+  const m = /^(\d+)x(\d+)\|(\d+)x(\d+)\|?([\s\S]*)$/.exec(r.out);
+  if (!m) return { error: 'الشاشة مش راضية تتصور: ' + (r.err || r.out || 'مفيش رد').slice(0, 300) };
+  let size = 0;
+  try { size = fs.statSync(f).size; } catch (e) { return { error: 'مفيش ملف صورة: ' + e.message }; }
+  if (!size) return { error: 'الصورة طلعت فاضية' };
+  return { file: f, sw: Number(m[1]), sh: Number(m[2]), w: Number(m[3]), h: Number(m[4]), title: String(m[5] || '').trim(), bytes: size };
+}
+
+async function cuWindows() {
+  const r = await cuPS(['-Op', 'windows']);
+  return r.ok ? r.out.slice(0, 1200) : '';
+}
+
+async function cuAct(a, shot) {
+  const t = String((a && a.type) || '').toLowerCase();
+  if (CU_DRY) return { ok: true, note: '(تجريبي) ' + t };
+  const sc = v => Math.round(Number(v) * shot.sw / shot.w);
+  if (t === 'click' || t === 'double_click' || t === 'right_click' || t === 'move' || t === 'drag') {
+    const x = sc(a.x), y = sc(a.y);
+    if (!isFinite(x) || !isFinite(y)) return { ok: false, note: 'إحداثيات غلط' };
+    let op = 'click';
+    if (t === 'double_click') op = 'dclick';
+    else if (t === 'right_click') op = 'rclick';
+    else if (t === 'move') op = 'move';
+    else if (t === 'drag') op = 'drag';
+    const args = ['-Op', op, '-X', String(x), '-Y', String(y)];
+    if (op === 'drag') args.push('-X2', String(sc(a.x2)), '-Y2', String(sc(a.y2)));
+    const r = await cuPS(args);
+    return { ok: r.ok && !/^ERR/.test(r.out), note: op + ' عند ' + x + ',' + y + (r.ok ? '' : ' — ' + r.err) };
+  }
+  if (t === 'type') {
+    const text = String(a.text || '');
+    if (!text) return { ok: false, note: 'مفيش نص' };
+    const r = await cuPS(['-Op', 'type', '-Text', text]);
+    return { ok: r.ok, note: 'كتب ' + (a.sensitive ? '[نص حساس — مش بيتسجل]' : text.slice(0, 60)) };
+  }
+  if (t === 'key') {
+    const tok = cuKeyToken(a.key);
+    if (!tok) return { ok: false, note: 'زرار مش معروف: ' + String(a.key || '') };
+    const r = await cuPS(['-Op', 'key', '-Key', tok]);
+    return { ok: r.ok, note: 'زرار ' + a.key };
+  }
+  if (t === 'scroll') {
+    const n = Math.max(-10, Math.min(10, Number(a.amount || 3)));
+    const r = await cuPS(['-Op', 'scroll', '-Amount', String(n)]);
+    return { ok: r.ok, note: 'تمرير ' + n };
+  }
+  if (t === 'focus') {
+    const r = await cuPS(['-Op', 'focus', '-Target', String(a.target || '')]);
+    return { ok: r.ok && r.out !== 'NOTFOUND', note: r.out === 'NOTFOUND' ? 'مفيش نافذة بالاسم ده' : ('ركّز على ' + r.out.replace(/^OK\|/, '')) };
+  }
+  if (t === 'launch') {
+    const r = await cuPS(['-Op', 'launch', '-Target', String(a.target || '')]);
+    await new Promise(res => setTimeout(res, 2500));
+    return { ok: r.ok, note: 'فتح ' + String(a.target || '') + (r.ok ? '' : ' — ' + r.err) };
+  }
+  if (t === 'wait') {
+    await new Promise(res => setTimeout(res, 1500));
+    return { ok: true, note: 'استنى' };
+  }
+  return { ok: false, note: 'نوع حركة مش معروف: ' + t };
+}
+
+async function cuSendShot(file, caption) {
+  try {
+    const buf = fs.readFileSync(file);
+    if (buf.length > 44 * 1024 * 1024) return false;
+    const j = await post('/api/agent/file', { name: 'cu-' + Date.now() + '.jpg', content_base64: buf.toString('base64'), caption: String(caption || '').slice(0, 800) });
+    return Boolean(j && j.delivered);
+  } catch (e) { log('cu shot send: ' + e.message); return false; }
+}
+
+async function cuConfirm(step, say, action) {
+  const text = 'محتاج موافقتك قبل خطوة خطرة (خطوة ' + step + '):\n' + String(say || '').slice(0, 300) +
+    '\nالحركة: ' + String((action && action.type) || '') + ' ' + String((action && action.target) || '') + (action && action.text ? ' "' + String(action.text).slice(0, 120) + '"' : '');
+  let id = 0;
+  try {
+    const j = await post('/api/agent/confirm', { text, kind: 'cu' });
+    id = Number(j && j.id) || 0;
+  } catch (e) { return { ok: false, note: 'مش قادر أبعت طلب الموافقة: ' + e.message }; }
+  if (!id) return { ok: false, note: 'طلب الموافقة اتبعت من غير رقم' };
+  const until = Date.now() + 180000;
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, 3000));
+    try {
+      const st = await cuGet('/api/agent/confirm?id=' + id);
+      if (st && st.status === 'yes') return { ok: true, note: 'اتوافق' };
+      if (st && st.status === 'no') return { ok: false, note: 'اترفض', denied: true };
+    } catch (e) { /* keep waiting */ }
+  }
+  return { ok: false, note: 'مفيش رد على طلب الموافقة' };
+}
+
+async function cuRun(goal) {
+  const g = String(goal || '').trim().slice(0, 1200);
+  if (!g) return { stdout: '', stderr: 'اكتب المهمة بعد @cu', code: 1 };
+  const hist = [];
+  const said = [];
+  let lastShot = null;
+  for (let step = 1; step <= CU_MAX_STEPS; step++) {
+    const shot = await cuShot();
+    if (shot.error) return { stdout: '', stderr: shot.error, code: 1 };
+    lastShot = shot;
+    let r = null, lastErr = '';
+    for (let attempt = 0; attempt < 2 && !r; attempt++) {
+      try {
+        r = await post('/api/agent/cu-step', {
+          goal: g, step,
+          hist: hist.slice(-8),
+          image: fs.readFileSync(shot.file).toString('base64'),
+          iw: shot.w, ih: shot.h, sw: shot.sw, sh: shot.sh,
+          title: shot.title,
+          windows: step === 1 ? await cuWindows() : ''
+        });
+      } catch (e) { lastErr = e.message; }
+    }
+    if (!r) return { stdout: said.join('\n'), stderr: 'السيرفر مش راضي يرد على خطوة الرؤية: ' + lastErr, code: 1 };
+    if (r.error) return { stdout: said.join('\n'), stderr: 'خطوة الرؤية فشلت: ' + String(r.error).slice(0, 300), code: 1 };
+    const a = r.action || {};
+    const say = String(r.say || '').slice(0, 300);
+    if (say) said.push('• ' + say);
+    if (r.done || String(a.type).toLowerCase() === 'done') {
+      const cap = 'خلصت: ' + String(r.result || say || g).slice(0, 700);
+      await cuSendShot(shot.file, cap);
+      return { stdout: (said.join('\n') + '\n\nالنتيجة: ' + String(r.result || say || '') + '\n(عدد الخطوات: ' + step + ')'), stderr: '', code: 0 };
+    }
+    if (String(a.risk || '').toLowerCase() === 'high') {
+      const c = await cuConfirm(step, say, a);
+      if (!c.ok) {
+        await cuSendShot(shot.file, 'وقفت: ' + c.note);
+        return { stdout: said.join('\n'), stderr: 'الخطوة الخطرة ما اتنفذتش — ' + c.note, code: c.denied ? 6 : 7 };
+      }
+    }
+    const ex = await cuAct(a, shot);
+    hist.push({ step, act: String(a.type || '') + (a.target ? ' ' + a.target : '') + (a.key ? ' ' + a.key : ''), note: String(ex.note || '').slice(0, 160), ok: ex.ok });
+    if (!ex.ok) hist.push({ step, act: 'retry', note: 'الحركة فشلت: ' + String(ex.note || '') });
+    log('cu step ' + step + ' ' + String(a.type) + ' -> ' + (ex.ok ? 'ok' : 'fail') + ' ' + String(ex.note || '').slice(0, 80));
+    if (step % 5 === 0) await cuSendShot(shot.file, 'خطوة ' + step + ': ' + say);
+  }
+  if (lastShot) await cuSendShot(lastShot.file, 'وصلت لحد الخطوات (' + CU_MAX_STEPS + ') من غير ما أخلص المهمة.');
+  return { stdout: said.join('\n'), stderr: 'المهمة ما خلصتش في ' + CU_MAX_STEPS + ' خطوة. آخر حالة محفوظة فوق.', code: 8 };
+}
+// =================== end Computer Use ===================
 
 function run(task) {
   const cmd = String(task.command || '');
@@ -397,9 +599,8 @@ function restartSelf() {
   const args = process.argv.slice(2);
   const isWin = process.platform === 'win32';
   if (isWin) {
-    // spawn the new version fully detached in its own console, then leave quietly.
-    // no cmd/start indirection (it mangled paths with spaces) and no taskkill of the
-    // parent console (it killed the new process with it).
+    // detached respawn: no cmd/start (it mangled paths with spaces) and no taskkill of
+    // the parent console (it killed the new process with it)
     let child = null;
     try {
       child = require('child_process').spawn(process.execPath, [SELF].concat(args), { cwd: __dirname, detached: true, stdio: 'ignore', env: process.env, windowsHide: false });
@@ -552,6 +753,17 @@ async function post(p, body) {
         } else if (tc.startsWith('@build ')) {
           const restB = tc.slice(7).trim().split(/\s+/);
           const out = await buildExe(restB[0], restB[1]);
+          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+        } else if (tc === '@cushot') {
+          const sh = await cuShot();
+          if (sh.error) await post('/api/agent/result', { id: task.id, stdout: '', stderr: sh.error, exit_code: 1, hostname: os.hostname() });
+          else {
+            const sent = await cuSendShot(sh.file, 'سكرين شوت من جهازك — ' + sh.sw + '×' + sh.sh);
+            await post('/api/agent/result', { id: task.id, stdout: 'صورة الشاشة اتاخدت (' + sh.bytes + ' بايت، ' + sh.sw + '×' + sh.sh + ')' + (sent ? ' واتبعتت على تيليجرام.' : ' بس الإرسال فشل.') + '\nالنافذة اللي في المقدمة: ' + (sh.title || 'مش معروفة'), stderr: '', exit_code: 0, hostname: os.hostname() });
+          }
+        } else if (tc.startsWith('@cu ')) {
+          let out;
+          try { out = await cuRun(tc.slice(4).trim()); } catch (e) { out = { stdout: '', stderr: 'CU crashed: ' + String(e && e.message || e).slice(0, 300), code: 1 }; }
           await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
         } else if (tc.startsWith('@gui ')) {
           const out = await launchGui(tc.slice(5).trim());

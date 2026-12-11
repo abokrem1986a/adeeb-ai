@@ -250,6 +250,83 @@ function looksLikeRefusal(t) {
   const s = String(t || '').trim();
   return s.length > 0 && s.length < 300 && REFUSAL_RE.test(s);
 }
+
+const CU_MODEL = process.env.CU_MODEL || MODEL;
+const CU_SYS = 'أنت مشغّل كمبيوتر ويندوز حقيقي. بتشوف سكرين شوت للشاشة وبتنفذ مهمة المستخدم خطوة واحدة كل مرة.\n\n' +
+  'رجّع JSON بس، بدون أي كلام بره الـJSON، بالشكل ده بالظبط:\n' +
+  '{"say":"جملة قصيرة بالمصري عن اللي بتعمله","action":{"type":"click","x":100,"y":200},"done":false,"result":""}\n\n' +
+  'الأنواع المسموحة في action:\n' +
+  '- click / double_click / right_click / move: {"type":"click","x":..,"y":..}\n' +
+  '- drag: {"type":"drag","x":..,"y":..,"x2":..,"y2":..}\n' +
+  '- type: {"type":"type","text":"النص"} — بيتكتب في المكان اللي عليه التركيز، فاضغط على الخانة الأول لو مش عليها. العربي شغال.\n' +
+  '- key: {"type":"key","key":"enter"} — من: enter, tab, esc, space, backspace, delete, up, down, left, right, home, end, pgup, pgdn, f1..f12, ctrl+l, ctrl+t, ctrl+w, ctrl+a, ctrl+c, ctrl+v, ctrl+f, ctrl+r, ctrl+s, ctrl+shift+t, alt+tab, alt+f4, alt+left, alt+right, shift+tab\n' +
+  '- scroll: {"type":"scroll","amount":3} — موجب لتحت، سالب لفوق\n' +
+  '- launch: {"type":"launch","target":"chrome"} — أو edge أو notepad أو مسار exe أو لينك https://\n' +
+  '- focus: {"type":"focus","target":"نص من عنوان النافذة"}\n' +
+  '- wait: {"type":"wait"} — لو الصفحة لسه بتحمّل\n' +
+  '- done: {"type":"done"} مع "done":true و "result" فيه اللي اتعمل فعلاً\n\n' +
+  'قواعد صارمة:\n' +
+  '1. خطوة واحدة بس في كل رد. متخططش ولا تشرح بره الـJSON.\n' +
+  '2. الإحداثيات بالبكسل في الصورة اللي اتبعتتلك (هقولك مقاسها). حدد مركز العنصر.\n' +
+  '3. لو العنصر مش باين، استخدم key أو scroll بدل ما تخمّن مكان.\n' +
+  '4. قبل أي دفع فلوس أو حذف ملفات أو إرسال بيانات حساسة: حط "risk":"high" في الـaction. النظام هيوقف ويستأذن المستخدم.\n' +
+  '5. ممنوع تكتب باسورد أو كود تحقق في say أو result.\n' +
+  '6. لو فيه رسالة خطأ أو نافذة مزعجة، اتعامل معاها الأول.\n' +
+  '7. لما توصل للهدف: done فورًا. متكملش خطوات زيادة.\n' +
+  '8. لو الطلب مستحيل أو مش مسموح: done مع result يشرح السبب.\n';
+function cuParse(raw) {
+  let t = String(raw || '').trim();
+  t = t.replace(/^\s*```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '').trim();
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) return null;
+  let j = null;
+  try { j = JSON.parse(t.slice(a, b + 1)); } catch (e) { return null; }
+  if (typeof j === 'string') { try { j = JSON.parse(j); } catch (e) { return null; } }
+  if (!j || typeof j !== 'object') return null;
+  if (!j.action && j.type) j.action = { type: j.type };
+  if (!j.action || !j.action.type) return null;
+  return j;
+}
+async function cuStep(body) {
+  const goal = String((body && body.goal) || '').slice(0, 1200);
+  const step = Math.max(1, Number(body && body.step) || 1);
+  const hist = Array.isArray(body && body.hist) ? body.hist.slice(-8) : [];
+  const iw = Number(body && body.iw) || 0, ih = Number(body && body.ih) || 0;
+  const sw = Number(body && body.sw) || 0, sh = Number(body && body.sh) || 0;
+  const img = String((body && body.image) || '');
+  if (!goal) return { error: 'no goal' };
+  if (!img) return { error: 'no image' };
+  const histTxt = hist.map(h => 'خطوة ' + h.step + ': ' + String(h.act || '') + ' → ' + String(h.note || '') + (h.ok === false ? ' (فشلت)' : '')).join('\n') || '(لسه مفيش حاجة)';
+  const prompt = [
+    'الهدف: ' + goal,
+    'دي الخطوة رقم ' + step + '.',
+    'مقاس الصورة اللي بعتهالك: ' + iw + '×' + ih + ' بكسل. مقاس الشاشة الحقيقي: ' + sw + '×' + sh + '. ابعت الإحداثيات بالبكسل بتاع الصورة.',
+    'النافذة اللي في المقدمة: ' + String((body && body.title) || 'مش معروف'),
+    (body && body.windows) ? 'النوافذ المفتوحة:\n' + String(body.windows).slice(0, 800) : '',
+    'اللي عملته قبل كده:\n' + histTxt,
+    'قرر الخطوة الجاية. JSON بس.'
+  ].filter(Boolean).join('\n\n');
+  const raw = await callGemini(CU_SYS, [{ role: 'user', content: prompt }], { mime: 'image/jpeg', data: img }, false, CU_MODEL);
+  const j = cuParse(raw);
+  if (!j) return { error: 'رد الموديل مش JSON مفهوم', raw: String(raw).slice(0, 300) };
+  const act = j.action || {};
+  return {
+    say: String(j.say || '').slice(0, 300),
+    action: {
+      type: String(act.type || 'wait').slice(0, 20),
+      x: Number(act.x), y: Number(act.y), x2: Number(act.x2), y2: Number(act.y2),
+      text: String(act.text || '').slice(0, 2000),
+      key: String(act.key || '').slice(0, 30),
+      amount: Number(act.amount || 3),
+      target: String(act.target || '').slice(0, 500),
+      risk: String(act.risk || 'low').slice(0, 10),
+      sensitive: Boolean(act.sensitive)
+    },
+    done: Boolean(j.done) || String(act.type || '').toLowerCase() === 'done',
+    result: String(j.result || '').slice(0, 600)
+  };
+}
+
 async function callChat(system, history, attach, useSearch, tag, modelOverride) {
   if (modelOverride && OPENROUTER_KEY) {
     const out = await callOpenRouter(system, history, modelOverride);
@@ -2093,6 +2170,15 @@ function codeFileFor(reply) {
   return { buf: Buffer.from(code + '\n', 'utf8'), name: name, note: note, prose: prose };
 }
 const SCRIPT_SYS = 'فضّل مكتبات بايثون القياسية دايماً: tkinter للواجهة، sqlite3 للتخزين، urllib للشبكة، csv/json للملفات. متستخدمش مكتبة خارجية إلا لو القياسية مش قادرة. استخدم tkinter فقط لأي واجهة (بييجي مع بايثون ومش محتاج تثبيت). ممنوع PyQt5 أو PyQt6 أو PySide أو customtkinter أو أي مكتبة واجهة تانية. اكتب كود بايثون فقط لطلب المستخدم. ممنوع أي شرح أو مقدمات أو نقاش. ممنوع علامات ``` . ممنوع أي كلام قبل الكود أو بعده. الكود كامل وجاهز للتشغيل على ويندوز ببايثون 3، ومعالجة الأخطاء حقيقية، والمخرَج بالعربي.';
+function cuIntent(t) {
+  const s = String(t || '').trim();
+  if (!s || s.length > 500 || s.startsWith('/')) return '';
+  if (/(سكربت|سكريبت|script|كود|code|python|بايثون|npm|pip|exe|apk|adb)/i.test(s)) return '';
+  const verbs = /(افتح|فتح|شغّل|شغل|ادخل|دخل|روح|دوس|اضغط|اكتب|سكرول|انزل|اطلع|نافذة|متصفح|براوزر|كروم|إيدج|ادج|ايدج|لوجن|سجل دخول|ارفع|نزّل|حمّل|سكرين|شاشة|صور الشاشة|تنقل)/i;
+  const target = /(موقع|صفحة|لينك|رابط|متصفح|كروم|إيدج|ادج|ايدج|edge|chrome|browser|شاشة|سكرين|نافذة|برنامج|تطبيق|اندرويد ستوديو|android studio|يوتيوب|جوجل|google|فيسبوك|facebook|تلجرام|تيليجرام)/i;
+  if (!verbs.test(s) || !target.test(s)) return '';
+  return s;
+}
 function agentScriptIntent(t) {
   const s = String(t || '').trim();
   if (!s || s.length > 400 || s.startsWith('/')) return '';
@@ -2193,6 +2279,18 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   const cmd1 = String(rawText || '').trim();
   if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version)\b/i.test(cmd1)) {
+    const cuAsk = cuIntent(cmd1);
+    if (cuAsk) {
+      try {
+        const on = await agentBridge.online();
+        if (!on) return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
+        const q = await agentBridge.queue(userId, '@cu ' + cuAsk, false);
+        if (q.error === 'offline') return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
+        return send(userId, 'ماشي، بشتغل على شاشتك دلوقتي: ' + cuAsk + '\nهبعتلك سكرين شوت والنتيجة أول ما أخلص.');
+      } catch (e) {
+        return send(userId, 'مشكلة في تشغيل التحكم بالجهاز: ' + String((e && e.message) || e).slice(0, 120));
+      }
+    }
     const scriptAsk = agentScriptIntent(cmd1);
     if (scriptAsk) {
       try {
@@ -3923,7 +4021,7 @@ function apkRefuseCode(cid, reason) {
 
 const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
 const projects = require('./projects')(pool);
-const agentBridge = require('./agent')(app, { pool, tgSend });
+const agentBridge = require('./agent')(app, { pool, tgSend, cuStep });
 // Fixed, read-only public domain lookup commands. No model or command interpreter.
 const lookupNet = require('node:net');
 const lookupUrl = require('node:url');
@@ -4193,6 +4291,12 @@ app.post('/tg-webhook', (req, res) => {
         return withTimeout(tgAction(cid, data.startsWith('act:') ? data.slice(4) : 'menu'), 25000, 'action');
       }
       if (await withTimeout(flowHooks.callback(cid, data), 20000, 'flow cb')) return;
+      if (data.startsWith('cuok:') || data.startsWith('cuno:')) {
+        const yes = data.startsWith('cuok:');
+        const row = await agentBridge.decideAsk(Number(data.slice(5)), yes);
+        if (!row) return tgSend(cid, 'الطلب ده مش مستني رد خلاص.');
+        return tgSend(cid, yes ? '✅ تمام، هنفذ الخطوة.' : '❌ وقفت، الخطوة ما اتنفذتش.');
+      }
       if (data.startsWith('agok:') || data.startsWith('agno:')) {
         const tid = Number(data.slice(5));
         if (data.startsWith('agok:')) {
