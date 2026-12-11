@@ -13,7 +13,7 @@ const TOKEN = arg('token', '');
 const DIR = path.resolve(arg('dir', './work'));
 const DANGER = /\b(rm|rmdir|del|erase|format|mkfs|shutdown|reg\s+delete|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget)\b/i;
 
-if (!BASE || !TOKEN) { console.error('محتاج --url و --token'); process.exit(1); }
+if (!BASE || !TOKEN) { console.error('Missing --url or --token'); process.exit(1); }
 
 const LOGFILE = path.join(__dirname, 'agent-log.txt');
 let logBroken = false;
@@ -42,7 +42,7 @@ const LOCK = path.join(__dirname, 'agent.pid');
   process.on('SIGTERM', () => { drop(); process.exit(0); });
 })();
 
-try { fs.mkdirSync(DIR, { recursive: true }); } catch (e) { console.error('مش قادر أعمل مجلد العمل: ' + e.message); process.exit(1); }
+try { fs.mkdirSync(DIR, { recursive: true }); } catch (e) { console.error('Cannot create workspace folder: ' + e.message); process.exit(1); }
 
 function unsafe(cmd) {
   const s = String(cmd || '');
@@ -82,6 +82,23 @@ function buildReport(connected) {
   ].join('\n');
 }
 
+function consoleReport(connected) {
+  const gb = n => Math.round(n / 1073741824 * 10) / 10;
+  const load = os.loadavg ? os.loadavg()[0].toFixed(2) : '?';
+  return [
+    'System: ' + process.platform + ' ' + os.release() + (process.platform === 'win32' ? ' (Windows)' : ''),
+    'Arch: ' + process.arch,
+    'Agent version: ' + VERSION,
+    'Node version: ' + process.version,
+    'Workspace: ' + DIR,
+    'Connection: ' + (connected ? 'connected' : 'disconnected'),
+    'CPU: ' + os.cpus().length + ' cores, load ' + load,
+    'RAM: ' + gb(os.freemem()) + ' GB free of ' + gb(os.totalmem()) + ' GB',
+    'Disk: ' + disk(),
+    'Time: ' + new Date().toISOString()
+  ].join('\n');
+}
+
 function reportHash() {
   const stable = [process.platform, os.release(), process.arch, VERSION].join('|');
   return require('crypto').createHash('sha1').update(stable).digest('hex');
@@ -90,7 +107,7 @@ function reportHash() {
 async function sendReport(connected) {
   const text = buildReport(connected);
   try { fs.writeFileSync(path.join(DIR, 'agent-report.txt'), text); } catch (e) { log('report file failed: ' + e.message); }
-  console.log(text);
+  console.log(consoleReport(connected));
   try { const j = await post('/api/agent/report', { report: text }); console.log('report sent: delivered=' + j.delivered); }
   catch (e) { console.error('report failed: ' + e.message); }
   try { fs.writeFileSync(path.join(DIR, '.agent-report-hash'), reportHash()); } catch (e) { log('hash write failed: ' + e.message); }
@@ -145,7 +162,7 @@ async function post(p, body) {
 
 (async () => {
   try { process.title = 'Instinct Local Agent'; } catch (e) {}
-  console.log('Instinct Local Agent ' + VERSION + ' - مجلد العمل: ' + DIR);
+  console.log('Instinct Local Agent ' + VERSION + ' - workspace: ' + DIR);
   log('start pid=' + process.pid + ' dir=' + DIR);
   let connected = false, lastHash = '';
   try { lastHash = fs.readFileSync(path.join(DIR, '.agent-report-hash'), 'utf8').trim(); } catch (e) {}
@@ -174,7 +191,7 @@ async function post(p, body) {
           await sendReport(true);
           await post('/api/agent/result', { id: task.id, stdout: 'تقرير الجهاز اتبعت في الشات.', stderr: '', exit_code: 0 });
         } else {
-          console.log('task ' + task.id + ': ' + task.command);
+          console.log('task ' + task.id + ': ' + String(task.command).replace(/[^\x20-\x7E]/g, '?'));
           if (!inside('.')) throw new Error('jail');
           const out = await run(task);
           if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4 });
