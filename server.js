@@ -1064,6 +1064,18 @@ function verifyGate(url, text) {
   };
   return { kind: kind, ask: asks[kind], url: String(url || '') };
 }
+function verifyUrlOnly(u) {
+  const url = String(u || '');
+  if (!VERIFY_URL_RE.test(url)) return null;
+  const kind = /(verify|verification)/i.test(url) ? 'document' : /(login|signin|auth)/i.test(url) ? 'login' : 'human';
+  const asks = {
+    human: 'الصفحة دي تحقق بشري (captcha أو فحص متصفح). افتح اللينك ده بنفسك وعدّي التحقق',
+    code: 'الصفحة دي طالبة كود تحقق على تليفونك أو إيميلك',
+    login: 'الصفحة دي طالبة تسجيل دخول بحسابك',
+    document: 'الصفحة دي طالبة مستند أو إثبات (بطاقة/جواز/إثبات طالب)'
+  };
+  return { kind: kind, ask: asks[kind], url: url, byUrl: true };
+}
 async function jobVerifyAwaiting(chatId) {
   try {
     const r = await pool.query("SELECT * FROM research_jobs WHERE chat_id=$1 AND status='awaiting_verification' AND updated_at > now() - interval '2 days' ORDER BY created_at DESC LIMIT 1", [String(chatId)]);
@@ -1609,9 +1621,17 @@ async function planStepExec(j, st, plan) {
     console.log('plan external sent', j.id, st.n, to, body.length);
     return 'اتبعت إلى ' + to + ' (' + body.length + ' حرف)';
   }
-  const urlm = (String(st.target || '') + ' ' + String(st.action || '')).match(/https?:\/\/[^\s)\]]+/);
+  const looksRead = /(اقرا|اقرأ|قراءة|افتح|صفحة|رابط|لينك|read|fetch|page|open|url)/i.test(String(st.action || '') + ' ' + String(st.title || '') + ' ' + String(st.target || ''));
+  const urlPool = [String(st.target || ''), String(st.action || '')].concat(looksRead ? [String(j.query || ''), String(done || '')] : []).join(' ');
+  const urlm = urlPool.match(/https?:\/\/[^\s)\]]+/);
   if (urlm) {
     const u = urlm[0];
+    const preGate = verifyUrlOnly(u);
+    if (preGate) {
+      if (j.attempts && j.attempts._verifyRetry) { console.log('verify still required', j.id, st.n, preGate.kind, u); return 'اللينك لسه محتاج تحقق خارجي (' + preGate.kind + ')، سيبتها وكمّلت الخطوات المستقلة: ' + u; }
+      console.log('verify url classified', j.id, st.n, preGate.kind, u);
+      const perr = new Error('External Verification: ' + preGate.kind); perr.verify = preGate; throw perr;
+    }
     let txt = '';
     try { txt = await readUrlText(u, 4000); }
     catch (e) { console.log('plan read fail', j.id, u, e.kind || '', e.message); throw new Error('الصفحة مش متاحة: ' + String(e.message || e).slice(0, 80)); }
