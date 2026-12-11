@@ -157,8 +157,16 @@ function run(task) {
   if (g && g.media) return { media: g.media };
   if (g && g.jail) return { jail: g.jail };
   const isWin = process.platform === 'win32';
-  const shell = isWin ? 'cmd.exe' : '/bin/sh';
-  const flag = isWin ? ['/c', cmd] : ['-c', cmd];
+  let shell = isWin ? 'cmd.exe' : '/bin/sh';
+  let flag = isWin ? ['/c', cmd] : ['-c', cmd];
+  if (isWin && /["&|]/.test(cmd)) {
+    try {
+      const tmp = path.join(DIR, '.tmp', 'task_' + Date.now() + '.cmd');
+      fs.mkdirSync(path.dirname(tmp), { recursive: true });
+      fs.writeFileSync(tmp, '@echo off\r\n' + cmd + '\r\n', 'utf8');
+      flag = ['/c', tmp];
+    } catch (e) { log('tmp cmd failed: ' + e.message); }
+  }
   return new Promise(resolve => {
     execFile(shell, flag, { cwd: DIR, env: childEnv(), timeout: 120000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') + (err && err.killed ? '\n(timeout)' : ''), code: err ? (err.code || 1) : 0 });
@@ -219,6 +227,64 @@ function launchGui(rel) {
       resolve({ stdout: '', stderr: 'البرنامج قفل فوراً من غير ما يفتح نافذة.\n' + (tail || '(مفيش تفاصيل)'), code: 1 });
     }, 2500);
   });
+}
+
+function walkFind(roots, target, maxDepth) {
+  const hits = [];
+  const started = Date.now();
+  for (const root of roots) {
+    const stack = [{ dir: root, d: 0 }];
+    while (stack.length) {
+      if (Date.now() - started > 45000 || hits.length >= 6) return hits;
+      const it = stack.pop();
+      let ents;
+      try { ents = fs.readdirSync(it.dir, { withFileTypes: true }); } catch (e) { continue; }
+      for (const e of ents) {
+        const full = path.join(it.dir, e.name);
+        if (e.isFile() && e.name.toLowerCase() === target.toLowerCase()) hits.push(full);
+        else if (e.isDirectory() && it.d < maxDepth && !/^(node_modules|\$Recycle\.Bin|System Volume Information|\.git)$/i.test(e.name)) stack.push({ dir: full, d: it.d + 1 });
+      }
+    }
+  }
+  return hits;
+}
+
+function listDir(dir) { try { return fs.readdirSync(dir).filter(function (n) { return n.charAt(0) !== '.'; }).slice(0, 40); } catch (e) { return []; } }
+function readJsonSafe(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; } }
+
+function diagAndroid() {
+  const roots = ['G:\\', 'G:\\Program Files', 'G:\\Program Files (x86)', 'G:\\Android', 'G:\\Studio', 'G:\\Apps', 'G:\\Users',
+    process.env.LOCALAPPDATA || '', process.env.APPDATA || ''].filter(Boolean);
+  const out = [];
+  out.push('ROOTS: ' + roots.join(' | '));
+  const studio = walkFind(roots, 'product-info.json', 4);
+  out.push('STUDIO product-info.json: ' + (studio.length ? studio.join(' ; ') : 'NOT FOUND'));
+  if (studio.length) {
+    const j = readJsonSafe(studio[0]) || {};
+    out.push('STUDIO version: ' + (j.version || '?') + ' build ' + (j.buildNumber || '?') + ' at ' + path.dirname(studio[0]));
+    const jbr = path.join(path.dirname(studio[0]), 'jbr', 'release');
+    try { out.push('STUDIO jbr: ' + fs.readFileSync(jbr, 'utf8').split('\n').slice(0, 3).join(' | ').slice(0, 200)); } catch (e) {}
+  }
+  const sdkMgr = walkFind(roots, 'sdkmanager.bat', 5);
+  out.push('sdkmanager.bat: ' + (sdkMgr.length ? sdkMgr.join(' ; ') : 'NOT FOUND'));
+  let sdkRoot = '';
+  for (const q of sdkMgr) { const r = path.dirname(path.dirname(q)); if (fs.existsSync(path.join(r, 'platforms')) || fs.existsSync(path.join(r, 'build-tools'))) { sdkRoot = r; break; } }
+  if (!sdkRoot) {
+    const cands = ['G:\\Android\\Sdk', 'G:\\Android\\sdk', 'G:\\Sdk', (process.env.LOCALAPPDATA || '') + '\\Android\\Sdk'];
+    for (const cand of cands) { if (cand && fs.existsSync(path.join(cand, 'platforms'))) { sdkRoot = cand; break; } }
+  }
+  out.push('SDK root: ' + (sdkRoot || 'NOT FOUND'));
+  if (sdkRoot) {
+    out.push('SDK platforms: ' + listDir(path.join(sdkRoot, 'platforms')).join(', '));
+    out.push('SDK build-tools: ' + listDir(path.join(sdkRoot, 'build-tools')).join(', '));
+    out.push('SDK cmdline-tools: ' + listDir(path.join(sdkRoot, 'cmdline-tools')).join(', '));
+  }
+  const projs = walkFind(['G:\\'], 'settings.gradle.kts', 4).concat(walkFind(['G:\\'], 'settings.gradle', 4));
+  out.push('PROJECTS: ' + (projs.length ? projs.slice(0, 8).join(' ; ') : 'NONE FOUND'));
+  const props = walkFind(roots, 'gradle-wrapper.properties', 6);
+  out.push('GRADLE wrapper: ' + (props.length ? props.slice(0, 5).map(function (f) { try { const m = fs.readFileSync(f, 'utf8').match(/distributionUrl=.*/); return f + ' -> ' + (m ? m[0] : ''); } catch (e) { return f; } }).join(' ; ') : 'NONE'));
+  out.push('JAVA_HOME: ' + (process.env.JAVA_HOME || '(unset)') + ' | ANDROID_HOME: ' + (process.env.ANDROID_HOME || '(unset)') + ' | ANDROID_SDK_ROOT: ' + (process.env.ANDROID_SDK_ROOT || '(unset)'));
+  return out.join('\n');
 }
 
 function sh(cmd, args, opts) {
@@ -327,6 +393,10 @@ async function post(p, body) {
           const nm = sp > 0 ? rest.slice(sp + 1) : '';
           const out = await getFile(fid, nm);
           await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+        } else if (tc === '@diag-android') {
+          let txt = '';
+          try { txt = diagAndroid(); } catch (e) { txt = 'DIAG FAILED: ' + e.message; }
+          await post('/api/agent/result', { id: task.id, stdout: txt.slice(0, 7000), stderr: '', exit_code: 0, hostname: os.hostname() });
         } else if (tc.startsWith('@build ')) {
           const restB = tc.slice(7).trim().split(/\s+/);
           const out = await buildExe(restB[0], restB[1]);
