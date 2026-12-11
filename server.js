@@ -1996,10 +1996,15 @@ function codeFileFor(reply) {
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
-  if (channel === 'tg' && /^\/(agent|run|approve|stopagent)\b/i.test(cmd0)) {
+  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent)\b/i.test(cmd0)) {
     try {
-      const mm = cmd0.match(/^\/(agent|run|approve|stopagent)\b\s*([\s\S]*)$/i);
+      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent)\b\s*([\s\S]*)$/i);
       const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
+      if (v === 'addagent') {
+        const tok = require('crypto').randomBytes(24).toString('hex');
+        const a = await agentBridge.register(arg || 'pc', tok);
+        return send(userId, 'الوكيل اتسجل: ' + a.machine + ' (id ' + a.id + ')\nالتوكن ده بيظهر مرة واحدة بس، حطه في تشغيل الوكيل:\n' + tok);
+      }
       if (v === 'agent') {
         const a = await agentBridge.online();
         return send(userId, a ? 'الوكيل متصل: ' + a.machine + '\nآخر ظهور: ' + new Date(a.last_seen).toLocaleString('ar-EG') : 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل.');
