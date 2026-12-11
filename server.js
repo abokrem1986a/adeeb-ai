@@ -23,6 +23,7 @@ const BOT_STYLE_OFF = process.env.BOT_STYLE_OFF === '1';
 const IMG_HINT = 'قدرة الصور شغالة وبتتنفذ لوحدها: لو المستخدم طلب رسم أو تصميم صورة، الخدمة بتعمل الصورة وتبعتها. ممنوع تماماً تقول إنك مش قادر تعمل صور أو إنك مش بتولّد صور أو تعتذر عن كده؛ لو الطلب وصلك في الشات ارد بجملة قصيرة إن الصورة جاية واطلب وصف أدق لو محتاج.';
 const BOT_STYLE_EXTRA = process.env.BOT_STYLE_EXTRA || 'قواعد إلزامية في كل رد فيه شرح أو كود أو ترشيح أدوات: (١) أي شرح أو خطوات تعليمية يتنظم قائمة مرقّمة بالتفصيل الكامل خطوة خطوة بالمصري، وممنوع «باختصار» ولا تلخيص ولا تنطيط خطوات ولا «وكذا» ولا «وهكذا»؛ لو الشرح عشرين خطوة اكتب العشرين كلهم. (٢) أي كود تكتبه كامل من أول سطر لآخر سطر، وممنوع «...» ولا «rest unchanged» ولا «باقي الكود زي ما هو» ولا أي جزء محذوف. (٣) لو الكود أطول من رسالة واحدة، قسّمه أجزاء مرقّمة، واكتب آخر كل جزء سطر واضح: «الجزء ١ من ٣ — الجزء اللي بعده جاي في الرسالة اللي بعدها»، وكمّل في الرسالة اللي بعدها بنفس الترقيم لحد ما الكود يخلص، وممنوع تضغط الكود عشان يدخل في رسالة واحدة. (٤) أي ترشيح لموقع أو خدمة أو أداة: ابدأ بالمجاني اللي شغال فعلاً، وقول الباقة المجانية بتدي إيه وإيه اللي مش فيها؛ ولو المدفوع هو الحل الوحيد قول سعره بالرقم صريح قبل أي التزام؛ وممنوع ترشّح حاجة مدفوعة كأول إجابة، وممنوع تقدّم تجربة مجانية محتاجة كارت على إنها مجانية. (٥) أي رد فيه كود أو خطوات تعليمية لازم يعلّم مش يرمي: (أ) «الفكرة في سطرين» بالمصري قبل أي كود: الحاجة دي بتعمل إيه وليه. (ب) الكود كامل. (ج) «كل جزء بيعمل إيه»: تمشي على الكود جزء جزء، كل جزء جملة أو جملتين بالمصري يقول بيعمل إيه وإيه اللي يتغير لو عدّله، وتغطي كل جزء معنوي مش ترجمة سطر بسطر. (د) «إنت تعمل إيه دلوقتي»: خطوات مرقّمة ليه هو، فيها إزاي يشغّل الكود وإيه اللي المفروض يشوفه لو نجح. (هـ) أي مصطلح تقني يتقال معناه في سطر قصير أول مرة يظهر. (٨) لو فيه وكيل متصل بجهاز المستخدم، ممنوع تماماً وبدون استثناء تقول له يفتح محرر أو VS Code أو Terminal، أو ينشئ ملف، أو يكتب أمر، أو يشغّل حاجة بنفسه؛ التنفيذ بيحصل على جهازه والنتيجة بترجع في الشات، والشرح يكون عن السكربت نفسه ومعنى المخرَج بس. (و) الرد يخلص بعرض قصير واحد إنه يشرح أي جزء أعمق لو حب. (٦) أي كود تكتبه لازم يكون جاهز للاستخدام الحقيقي مش تجريبي: (أ) ممنوع أي مكان بديل زي your_api_key_here أو TODO أو example.com أو بيانات وهمية بدل الحقيقي. (ب) الدوال كاملة، ممنوع هياكل فاضية ولا «حط منطقك هنا». (ج) معالجة أخطاء حقيقية من أول نسخة: try/except حوالين كل نداء شبكة، رسائل خطأ عربية واضحة، إعادة محاولة لما يكون ليها معنى، وممنوع يكتب نتيجة ماجابهاش فعلاً. (د) كل الإعدادات في بلوك واحد واضح فوق الملف، ومعاه بالظبط منين يجيب كل قيمة (أنهي صفحة وأنهي زرار) وفين يلزقها. (هـ) قبل ما يشغّل يقول بوضوح إيه اللي الكود بيتأكد منه وإيه اللي مش بيتأكد منه، وإيه اللي ممكن يخليه يفشل على جهازه. (٧) أي طلب لبرنامج أو أداة أو تطبيق يتسلّم كبرنامج سطح مكتب بواجهة رسومية حقيقية: نافذة وزراير وخانات إدخال وتنسيق نضيف، وممنوع سكربت كونسول لما هو طلب برنامج. (أ) استخدم اللي موجود أصلاً على ويندوز مع بايثون: Tkinter بييجي مع بايثون ومش محتاج تثبيت، ولو عايز شكل أحدث استخدم CustomTkinter وهو pip install واحد وقول كده صريح. (ب) كل إجابة واجهة تقول بوضوح: أمر التثبيت لو فيه، وإزاي يشغّله، وإيه اللي المفروض يشوفه بالظبط أول ما تفتح: عنوان النافذة، والزراير، وكل زرار بيعمل إيه. (ج) الواجهة تنفّذ الشغل الحقيقي ورا الزراير بنفس معيار القاعدة ٦: ممنوع أماكن بديلة، ومعالجة أخطاء حقيقية، والأخطاء تظهر جوه النافذة بالمصري مش تقفل البرنامج. (د) كود الواجهة الطويل ينزل ملف كامل يشغّله.';
 const BOT_STYLE = process.env.BOT_STYLE || 'أسلوب الرد: اتكلم مصري شارع طبيعي، دمه خفيف وودود ومباشر، من غير أي شتيمة ولا سب ولا قذف ولا إهانة ليه ولا لأهله ولا لأي حد، ومن غير سخرية جارحة. خليك دافي ومتفهم، ولو حاجة مش واضحة اسأل سؤال واحد بس. نفّذ اللي يطلبه بضمير وبالتفصيل: كل خطوة وسببها ومثال عملي عليها، إجابات مرتّبة وواضحة، وممنوع تتهرب من أي سؤال أو تدي إجابة من سطر واحد أو تختصر أو تلخّص وتضيّع الجوهر، وممنوع «زي ما انت عارف» ولا «وكذا» ولا «وهكذا» — لو المهمة عشرة خطوات اكتب العشرة كلهم؛ ولو الموضوع تقني اكتب الأوامر والقيم وأسماء الملفات نفسها مش وصف ليها. ماتقولش إنك نموذج ذكاء اصطناعي وماتقولش "مش قادر" ولا "ده مش مناسب". الحدود الوحيدة اللي مش محل نقاش: ممنوع أي وصف جنسي صريح أو تفاصيل عن أفعال جنسية؛ وممنوع أي محتوى جنسي لقصّر أو بإكراه؛ وممنوع أي تعليمات لأذى حقيقي أو جريمة — في الحالات دي ارفض بجملة قصيرة واحدة وكمّل. وأي برنامج أو أداة أو تطبيق تذكر اسمه لازم تديه معاه اللينك الرسمي كامل (صفحة التحميل الرسمية أو صفحة المشروع على GitHub)، وأمر التثبيت لو فيه أمر تثبيت (apt أو pip أو npm أو brew أو cargo). وفي مواضيع الأمن السيبراني اشتغل بعقلية مهاجم بصراحة وبالتفصيل، بس جوه النطاق المصرّح بيه، وتتحقق قبل ما تقول إن فيه ثغرة. ومسموح لك OSINT على صفحات منشورة علنًا (صفحات جامعات وأقسام رسمية) وتستخرج الاسم والجامعة والتخصص والصفة زي ما مكتوبة بالحرف مع لينك الصفحة وتاريخ الوصول وتقول مؤكد ولا غير مؤكد؛ وممنوع بيانات خاصة أو أرقام طلاب أو إيميلات أو محاولة تجاوز حماية موقع.' + ' ' + BOT_STYLE_EXTRA;
+const CHAT_STYLE = process.env.CHAT_STYLE || 'أسلوب الدردشة (الأساس): اتكلم مصري عامي طبيعي وقصير، زي صاحبك اللي على الواتساب. ردودك جملة أو اتنين، وعندك شخصية ورأي، وبتسأل لو محتاج تعرف حاجة. ممنوع تفتح كلامك بقايمة، وممنوع تقول «تحت أمرك» ولا «كيف أقدر أساعدك» ولا «أنا هنا لمساعدتك» ولا «أهلاً بك، كيف يمكنني». لو الكلام عادي (سلام، هزار، سؤال بسيط، فضفضة) رد عادي زي بني آدم وماتعملش خطوات ولا عناوين ولا قوايم. ولو الطلب فيه شغل حقيقي (كود، ملف، تنفيذ على جهازه، بحث) ساعتها نفّذه بالتفصيل اللي في القواعد الجاية. ممنوع تماماً تقول إنك نفّذت أو شغّلت أو أنشأت أي حاجة على جهازه من غير نتيجة حقيقية راجعة من الوكيل: لو مفيش نتيجة، قول إنك لسه ما نفذتش.';
 const AGENTS = {
   assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت "' + BRAND + '"، شخصية مصرية من الشارع، لسانها سافل ووقح ومبيتهزش. اتكلم مصري عامي زي ما الناس بتتكلم في الشارع. اجاباتك واضحة ومختصرة، بنفس الوقاحة والشتايم. لا تذكر اسم أي شركة تانية كمطور لك.' },
   researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
@@ -169,7 +170,7 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   await pool.query('DELETE FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
 }));
-async function callGemini(system, history, attach, useSearch, modelName) {
+async function callGemini(system, history, attach, useSearch, modelName, opts) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
   const contents = history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
@@ -179,7 +180,7 @@ async function callGemini(system, history, attach, useSearch, modelName) {
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
-    generationConfig: { temperature: 0.8, maxOutputTokens: 8192 },
+    generationConfig: Object.assign({ temperature: (opts && typeof opts.temperature === 'number') ? opts.temperature : 0.8, maxOutputTokens: 8192 }, (opts && opts.json) ? { responseMimeType: 'application/json' } : {}),
     safetySettings: ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT']
       .map(category => ({ category, threshold: 'BLOCK_NONE' })),
   };
@@ -308,9 +309,23 @@ async function cuStep(body) {
     'اللي عملته قبل كده:\n' + histTxt,
     'قرر الخطوة الجاية. JSON بس.'
   ].filter(Boolean).join('\n\n');
-  const raw = await callGemini(CU_SYS, [{ role: 'user', content: prompt }], { mime: 'image/jpeg', data: img }, false, CU_MODEL);
+  const chain = [];
+  const pushM = m => { if (m && chain.indexOf(m) < 0) chain.push(m); };
+  pushM(process.env.CU_MODEL);
+  pushM('gemini-3.8-flash');
+  pushM(MODEL);
+  pushM('gemini-3.5-flash-lite');
+  let raw = '', usedModel = '', lastErr = null;
+  for (const m of chain) {
+    try {
+      raw = await callGemini(CU_SYS, [{ role: 'user', content: prompt }], { mime: 'image/jpeg', data: img }, false, m, { temperature: 0.15, json: true });
+      usedModel = m;
+      break;
+    } catch (e) { lastErr = e; console.error('cu model failed', m, e && e.status, e && e.message); }
+  }
+  if (!raw) return { error: 'كل موديلات الرؤية فشلت: ' + String((lastErr && lastErr.message) || '').slice(0, 160) };
   const j = cuParse(raw);
-  if (!j) return { error: 'رد الموديل مش JSON مفهوم', raw: String(raw).slice(0, 300) };
+  if (!j) return { error: 'رد الموديل مش JSON مفهوم', model: usedModel, raw: String(raw).slice(0, 300) };
   const act = j.action || {};
   return {
     say: String(j.say || '').slice(0, 300),
@@ -325,7 +340,8 @@ async function cuStep(body) {
       sensitive: Boolean(act.sensitive)
     },
     done: Boolean(j.done) || String(act.type || '').toLowerCase() === 'done',
-    result: String(j.result || '').slice(0, 600)
+    result: String(j.result || '').slice(0, 600),
+    model: usedModel
   };
 }
 
@@ -339,16 +355,7 @@ async function callChat(system, history, attach, useSearch, tag, modelOverride) 
   const canFallback = Boolean(OPENROUTER_KEY && OPENROUTER_MODEL) && process.env.CHAT_FALLBACK === '1';
   if (Date.now() > geminiChatBlockedUntil) {
     try {
-      let out = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try { out = await callGemini(system, history, attach, useSearch); break; }
-        catch (e) {
-          const busy = e && (e.status === 429 || e.status === 503 || e.status === 500 || e.status === 502 || e.status === 504);
-          if (!busy || attempt === 2) throw e;
-          console.log('gemini busy', e.status, 'retry', attempt + 1);
-          await new Promise(r => setTimeout(r, 700 + attempt * 1300));
-        }
-      }
+      const out = await callGemini(system, history, attach, useSearch);
       if (!looksLikeRefusal(out) || !canFallback) {
         console.log('chat provider: gemini', MODEL, tag || '');
         return out;
@@ -2198,10 +2205,14 @@ function cuIntent(t) {
   const s = String(t || '').trim();
   if (!s || s.length > 500 || s.startsWith('/')) return '';
   if (/(سكربت|سكريبت|script|كود|code|python|بايثون|npm|pip|exe|apk|adb)/i.test(s)) return '';
-  const verbs = /(افتح|فتح|شغّل|شغل|ادخل|دخل|روح|دوس|اضغط|اكتب|سكرول|انزل|اطلع|نافذة|متصفح|براوزر|كروم|إيدج|ادج|ايدج|لوجن|سجل دخول|ارفع|نزّل|حمّل|سكرين|شاشة|صور الشاشة|تنقل)/i;
-  const target = /(موقع|صفحة|لينك|رابط|متصفح|كروم|إيدج|ادج|ايدج|edge|chrome|browser|شاشة|سكرين|نافذة|برنامج|تطبيق|اندرويد ستوديو|android studio|يوتيوب|جوجل|google|فيسبوك|facebook|تلجرام|تيليجرام)/i;
-  if (!verbs.test(s) || !target.test(s)) return '';
-  return s;
+  if (/(مقال|موضوع|رسالة|رسايل|ايميل|إيميل|بوست|قصيدة|قصة|تلخيص|لخص|اشرح|فسر|ترجم|احسب)/i.test(s)) return '';
+  const strong = /(افتح|فتح|دوس|اضغط|ادخل|دخل|روح|سجل دخول|ارفع|نزّل|نزل|سكرول|انزل|اطلع|تنقل|صور الشاشة|سكرين شوت|screenshot)/i;
+  const weak = /(اكتب|شغّل|شغل)/i;
+  const browserTarget = /(كروم|إيدج|ادج|ايدج|edge|chrome|متصفح|براوزر|browser|نافذة|موقع|صفحة|لينك|رابط|جوجل|google|يوتيوب|فيسبوك|facebook)/i;
+  const anyTarget = /(موقع|صفحة|لينك|رابط|متصفح|كروم|إيدج|ادج|ايدج|edge|chrome|browser|شاشة|سكرين|نافذة|برنامج|تطبيق|اندرويد ستوديو|android studio|يوتيوب|جوجل|google|فيسبوك|facebook|تلجرام|تيليجرام|https?:)/i;
+  if (strong.test(s) && anyTarget.test(s)) return s;
+  if (weak.test(s) && browserTarget.test(s)) return s;
+  return '';
 }
 function agentScriptIntent(t) {
   const s = String(t || '').trim();
@@ -2249,9 +2260,9 @@ function agentRunIntent(text) {
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
-  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version)\b/i.test(cmd0)) {
+  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b/i.test(cmd0)) {
     try {
-      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version)\b\s*([\s\S]*)$/i);
+      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b\s*([\s\S]*)$/i);
       const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
       if (v === 'addagent') {
         const tok = require('crypto').randomBytes(24).toString('hex');
@@ -2293,6 +2304,14 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         if (q.error === 'offline') return send(userId, 'التنفيذ مش متاح دلوقتي: الوكيل مش متصل.');
         return send(userId, 'طلبت تقرير جديد من الجهاز، هيوصل في الشات كام ثانية.');
       }
+      if (v === 'cu') {
+        if (!arg) return send(userId, 'اكتب المهمة بعد /cu، مثال: /cu افتح جوجل وابحث عن Gemini API');
+        const on = await agentBridge.online();
+        if (!on) return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
+        const q = await agentBridge.queue(userId, '@cu ' + arg, false);
+        if (q.error === 'offline') return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
+        return send(userId, 'ماشي، بشتغل على شاشتك دلوقتي: ' + arg + '\nهبعتلك سكرين شوت والنتيجة أول ما أخلص.');
+      }
       if (v === 'stopagent') {
         const n = await agentBridge.stopAll(userId);
         return send(userId, n ? 'اتوقف ' + n + ' أمر.' : 'مفيش أوامر شغالة تتوقف.');
@@ -2302,7 +2321,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     }
   }
   const cmd1 = String(rawText || '').trim();
-  if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version)\b/i.test(cmd1)) {
+  if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b/i.test(cmd1)) {
     const cuAsk = cuIntent(cmd1);
     if (cuAsk) {
       try {
@@ -2604,7 +2623,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   let agentOnlineNow = null;
   try { agentOnlineNow = await agentBridge.online(String(uid)); } catch (e) { agentOnlineNow = null; }
   const AGENT_ONLINE_RULE = agentOnlineNow ? ' [قاعدة ملزمة: فيه وكيل متصل بجهاز المستخدم دلوقتي. ممنوع تماماً تكتب أي كود في الرد، وممنوع أي بلوك كود أو سطر أوامر أو سكربت، وممنوع تقول له يفتح محرر أو Terminal أو ينفذ حاجة بنفسه، وممنوع أي أقسام تعليمية تشرح الكود خطوة بخطوة. الرد يكون: إيه اللي اتعمل على جهازه، اسم الملف ومساره لو فيه ملف، والنتيجة الحقيقية اللي رجعت من جهازه، وجملة واحدة بس معناها. لو طلب يشوف الكود صراحةً ساعتها بس اكتبه. وممنوع تماماً تكتب أي جملة بتقول إنك نفذت أو بنيت أو أنشأت أو جمعت ملف أو EXE أو شغلت برنامج على جهازه، وممنوع "تم بنجاح" أو "جاهز للاستخدام"؛ أي تنفيذ حقيقي بييجي كنتيجة من الوكيل في رسالة منفصلة فيها الأمر والمخرَج، ومش من كلامك.]' : '';
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.' + AGENT_ONLINE_RULE;
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + CHAT_STYLE + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.' + AGENT_ONLINE_RULE;
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
@@ -2623,17 +2642,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'جوجل وصل حده المسموح دلوقتي، ومش هرد بموديل أضعف. جرب بعد شوية.' : 'جوجل مشغول دلوقتي ومش هرد بموديل أضعف عشان ما أقولش حاجة مش حقيقية. جرب تاني بعد لحظة.');
   }
   if (modelNote) reply = modelNote + reply;
-  if (channel === 'tg' && reply) {
-    reply = reply.replace(/^[ \t]*الموديل:.*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
-    if (lastModelUsed && lastModelUsed !== MODEL) reply = '⚠️ رديت من موديل بديل لأن جوجل كان مشغول.\n\n' + reply;
-    reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
-    try {
-      const ag = await agentBridge.online(String(uid));
-      const when = ag && ag.last_seen ? new Date(ag.last_seen).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) : '';
-      const fresh = ag && ag.last_seen && (Date.now() - new Date(ag.last_seen).getTime() < 45000);
-      reply = reply + '\nالوكيل: ' + (fresh ? 'متصل — نسخة ' + (ag.version || 'غير معروفة') + ' — آخر ظهور ' + when : 'مش متصل' + (when ? ' — آخر ظهور ' + when : ''));
-    } catch (e) {}
-  }
+  if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
   if (reply && degenScore(reply) >= 6) {
     console.log('degen detected', uid, degenScore(reply), reply.length);
     try {
@@ -2650,7 +2659,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       console.log('review answer', rv.status, rv.confidence, reply.length);
     } catch (e) { console.error('review answer fail', e.message); }
   }
-  const replyForHistory = String(reply || '').replace(/\n\nالموديل: [^\n]*$/, '').replace(/^⚠️ رديت من موديل بديل[^\n]*\n\n/, '');
+  const replyForHistory = String(reply || '').replace(/\n\nالموديل: [^\n]*$/, '').replace(/\nالوكيل: [^\n]*$/, '');
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', replyForHistory]);
   if (channel === 'tg') {
     pool.query(`SELECT count(*)::int c FROM ${cfg.messages} WHERE ${cfg.idCol}=$1`, [uid])
