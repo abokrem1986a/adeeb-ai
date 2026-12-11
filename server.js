@@ -1889,6 +1889,22 @@ app.post('/admin/say', (req, res) => {
     .then(() => res.json({ ok: true, ms: Date.now() - t0, sent: sent }))
     .catch(e => res.json({ ok: false, ms: Date.now() - t0, error: String((e && e.message) || e).slice(0, 200), sent: sent }));
 });
+app.post('/admin/agent-cancel', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const id = Number((req.body && req.body.id) || 0);
+  if (!id) return res.status(400).json({ error: 'bad input' });
+  agentBridge.cancel(id).then(r => res.json({ ok: !!r, canceled: r || null })).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+});
+app.post('/admin/agent-task', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const chatId = String((req.body && req.body.chatId) || '').trim();
+  const command = String((req.body && req.body.command) || '').slice(0, 2000);
+  const agentId = Number((req.body && req.body.agentId) || 0);
+  if (!/^-?[0-9]{5,20}$/.test(chatId) || !command || !agentId) return res.status(400).json({ error: 'bad input' });
+  agentBridge.queue(chatId, command, false, agentId).then(r => res.json(r)).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+});
 app.post('/admin/agent-put', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
@@ -1896,7 +1912,8 @@ app.post('/admin/agent-put', (req, res) => {
   const name = String((req.body && req.body.name) || 'file.bin').slice(0, 120);
   const b64 = String((req.body && req.body.content_base64) || '');
   if (!/^-?[0-9]{5,20}$/.test(chatId) || !b64) return res.status(400).json({ error: 'bad input' });
-  agentBridge.acceptFile(chatId, name, Buffer.from(b64, 'base64'))
+  const agentId = Number((req.body && req.body.agentId) || 0);
+  agentBridge.acceptFile(chatId, name, Buffer.from(b64, 'base64'), agentId || undefined)
     .then(r => res.json(r))
     .catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
 });

@@ -53,9 +53,15 @@ module.exports = function registerAgent(app, deps) {
     return process.env.OWNER_CHAT_ID ? String(process.env.OWNER_CHAT_ID) : null;
   }
 
-  async function queue(chatId, command, needApproval) {
+  async function queue(chatId, command, needApproval, agentId) {
     await ready;
-    const a = await online();
+    let a;
+    if (agentId) {
+      const r = await pool.query('SELECT id,machine FROM agents WHERE id=$1', [Number(agentId)]);
+      a = r.rows[0] || null;
+    } else {
+      a = await online();
+    }
     if (!a) return { error: 'offline' };
     const st = needApproval ? 'awaiting_approval' : 'queued';
     const r = await pool.query('INSERT INTO agent_tasks(agent_id,chat_id,command,status) VALUES($1,$2,$3,$4) RETURNING id,command,status', [a.id, String(chatId), String(command).slice(0,2000), st]);
@@ -70,6 +76,11 @@ module.exports = function registerAgent(app, deps) {
     await ready;
     const r = await pool.query("UPDATE agent_tasks SET status='stopped', finished_at=now() WHERE chat_id=$1 AND status IN ('queued','running') RETURNING id", [String(chatId)]);
     return r.rowCount;
+  }
+  async function cancel(id) {
+    await ready;
+    const r = await pool.query("UPDATE agent_tasks SET status='canceled', finished_at=now() WHERE id=$1 AND status IN ('awaiting_approval','queued','running') RETURNING id,command", [Number(id)]);
+    return r.rows[0] || null;
   }
   async function pending(id) {
     await ready;
@@ -160,12 +171,18 @@ module.exports = function registerAgent(app, deps) {
   });
 
   // chat -> agent: hand a file to the machine
-  async function acceptFile(chatId, name, buf) {
+  async function acceptFile(chatId, name, buf, agentId) {
     await ready;
-    const a = await online();
+    let a;
+    if (agentId) {
+      const r = await pool.query('SELECT id,machine FROM agents WHERE id=$1', [Number(agentId)]);
+      a = r.rows[0] || null;
+    } else {
+      a = await online();
+    }
     if (!a) return { error: 'offline' };
     const ins = await pool.query("INSERT INTO agent_files(agent_id,direction,name,bytes) VALUES($1,'in',$2,$3) RETURNING id", [a.id, String(name || 'file.bin').slice(0, 120), buf]);
-    const q = await queue(chatId, '@putfile ' + ins.rows[0].id + ' ' + String(name || 'file.bin').slice(0, 120), false);
+    const q = await queue(chatId, '@putfile ' + ins.rows[0].id + ' ' + String(name || 'file.bin').slice(0, 120), false, a.id);
     return { ok: true, id: ins.rows[0].id, task: q.id };
   }
 
@@ -176,5 +193,5 @@ module.exports = function registerAgent(app, deps) {
     res.json({ name: r.rows[0].name, content_base64: Buffer.from(r.rows[0].bytes).toString('base64') });
   });
 
-  return { ready, register, online, queue, approve, stopAll, pending, ownerChat, acceptFile };
+  return { ready, register, online, queue, approve, stopAll, pending, ownerChat, acceptFile, cancel };
 };

@@ -14,7 +14,35 @@ const DIR = path.resolve(arg('dir', './work'));
 const DANGER = /\b(rm|rmdir|del|erase|format|mkfs|shutdown|reg\s+delete|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget)\b/i;
 
 if (!BASE || !TOKEN) { console.error('محتاج --url و --token'); process.exit(1); }
-fs.mkdirSync(DIR, { recursive: true });
+
+const LOGFILE = path.join(__dirname, 'agent-log.txt');
+let logBroken = false;
+function log(line) {
+  if (logBroken) return;
+  try { fs.appendFileSync(LOGFILE, new Date().toISOString() + ' ' + line + '\n'); }
+  catch (e) { logBroken = true; console.error('(log disabled: ' + e.message + ')'); }
+}
+
+const LOCK = path.join(__dirname, 'agent.pid');
+(function singleInstance() {
+  let old = 0;
+  try { old = parseInt(fs.readFileSync(LOCK, 'utf8'), 10) || 0; } catch (e) {}
+  if (old && old !== process.pid) {
+    let alive = false;
+    try { process.kill(old, 0); alive = true; } catch (e) { alive = false; }
+    if (alive) {
+      console.log('Agent is already running (pid ' + old + '). Close that window first.');
+      process.exit(0);
+    }
+  }
+  try { fs.writeFileSync(LOCK, String(process.pid)); } catch (e) { console.error('(lock not written: ' + e.message + ')'); }
+  const drop = () => { try { if (String(fs.readFileSync(LOCK, 'utf8')).trim() === String(process.pid)) fs.unlinkSync(LOCK); } catch (e) {} };
+  process.on('exit', drop);
+  process.on('SIGINT', () => { drop(); process.exit(0); });
+  process.on('SIGTERM', () => { drop(); process.exit(0); });
+})();
+
+try { fs.mkdirSync(DIR, { recursive: true }); } catch (e) { console.error('مش قادر أعمل مجلد العمل: ' + e.message); process.exit(1); }
 
 function unsafe(cmd) {
   const s = String(cmd || '');
@@ -61,11 +89,11 @@ function reportHash() {
 
 async function sendReport(connected) {
   const text = buildReport(connected);
-  try { fs.writeFileSync(path.join(DIR, 'agent-report.txt'), text); } catch (e) {}
+  try { fs.writeFileSync(path.join(DIR, 'agent-report.txt'), text); } catch (e) { log('report file failed: ' + e.message); }
   console.log(text);
   try { const j = await post('/api/agent/report', { report: text }); console.log('report sent: delivered=' + j.delivered); }
   catch (e) { console.error('report failed: ' + e.message); }
-  try { fs.writeFileSync(path.join(DIR, '.agent-report-hash'), reportHash()); } catch (e) {}
+  try { fs.writeFileSync(path.join(DIR, '.agent-report-hash'), reportHash()); } catch (e) { log('hash write failed: ' + e.message); }
   return text;
 }
 
@@ -118,6 +146,7 @@ async function post(p, body) {
 (async () => {
   try { process.title = 'Instinct Local Agent'; } catch (e) {}
   console.log('Instinct Local Agent ' + VERSION + ' - مجلد العمل: ' + DIR);
+  log('start pid=' + process.pid + ' dir=' + DIR);
   let connected = false, lastHash = '';
   try { lastHash = fs.readFileSync(path.join(DIR, '.agent-report-hash'), 'utf8').trim(); } catch (e) {}
   for (;;) {
@@ -155,6 +184,7 @@ async function post(p, body) {
       }
     } catch (e) {
       console.error('agent loop ' + e.message);
+      log('loop error: ' + e.message);
       if (connected) { try { process.title = 'Instinct Local Agent - غير متصل'; } catch (e) {} }
       connected = false;
     }
