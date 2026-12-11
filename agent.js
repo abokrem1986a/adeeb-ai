@@ -354,6 +354,63 @@ module.exports = function registerAgent(app, deps) {
     catch (e) { return res.json({ ok: true, stored: true, delivered: false, error: String((e && e.message) || e).slice(0, 160) }); }
     return res.json({ ok: true, stored: true, delivered: true, name: name, bytes: buf.length });
   });
+  // ---------- External API for ChatGPT Actions (Bearer EXT_API_TOKEN) ----------
+  function extGuard(req, res) {
+    const want = process.env.EXT_API_TOKEN || '';
+    if (!want) { res.status(503).json({ error: 'external api not configured' }); return false; }
+    if (String(req.headers.authorization || '') !== 'Bearer ' + want) { res.status(401).json({ error: 'unauthorized' }); return false; }
+    return true;
+  }
+  const EXT_DANGER = /\b(rm|rmdir|rd|del|erase|remove-item|format|shutdown|stop-computer|restart-computer|reg\s+(add|delete)|net\s+user|icacls|takeown|wsl|invoke-expression|iex|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget)\b/i;
+
+  app.get('/ext/v1/agent', async (req, res) => {
+    if (!extGuard(req, res)) return;
+    await ready;
+    const a = await online();
+    if (!a) return res.json({ connected: false, machine: null, version: null, last_seen: null });
+    return res.json({ connected: true, machine: a.machine, version: a.version || null, last_seen: a.last_seen });
+  });
+
+  app.post('/ext/v1/tasks', async (req, res) => {
+    if (!extGuard(req, res)) return;
+    await ready;
+    const command = String((req.body && req.body.command) || '').slice(0, 2000);
+    if (!command) return res.status(400).json({ error: 'command is required' });
+    const a = await online();
+    if (!a) return res.status(409).json({ error: 'agent offline', connected: false });
+    const need = EXT_DANGER.test(command) || Boolean(req.body && req.body.need_approval);
+    const q = await queue(a.owner_chat || String((req.body && req.body.chat_id) || ''), command, need, a.id, 'ext');
+    if (q && q.error === 'offline') return res.status(409).json({ error: 'agent offline', connected: false });
+    return res.status(202).json({ id: q.id, status: q.status, needs_approval: q.status === 'awaiting_approval', agent: a.machine });
+  });
+
+  app.get('/ext/v1/tasks', async (req, res) => {
+    if (!extGuard(req, res)) return;
+    await ready;
+    const n = Math.min(Number(req.query.limit) || 10, 50);
+    const r = await pool.query('SELECT id,status,command,exit_code,created_at,finished_at FROM agent_tasks ORDER BY id DESC LIMIT ' + String(n));
+    return res.json({ tasks: r.rows });
+  });
+
+  app.get('/ext/v1/tasks/:id', async (req, res) => {
+    if (!extGuard(req, res)) return;
+    await ready;
+    const r = await pool.query('SELECT id,status,command,stdout,stderr,exit_code,created_at,started_at,finished_at FROM agent_tasks WHERE id=' + String(Number(req.params.id) || 0));
+    if (!r.rows.length) return res.status(404).json({ error: 'not found' });
+    const t = r.rows[0];
+    return res.json({ id: t.id, status: t.status, command: t.command, exit_code: t.exit_code, stdout: t.stdout || '', stderr: t.stderr || '', created_at: t.created_at, started_at: t.started_at, finished_at: t.finished_at });
+  });
+
+  app.get('/ext/v1/files/:id', async (req, res) => {
+    if (!extGuard(req, res)) return;
+    await ready;
+    const r = await pool.query('SELECT id,name,bytes,created_at FROM agent_files WHERE id=' + String(Number(req.params.id) || 0));
+    if (!r.rows.length) return res.status(404).json({ error: 'not found' });
+    const f = r.rows[0];
+    const buf = Buffer.from(f.bytes);
+    return res.json({ id: f.id, name: f.name, size: buf.length, created_at: f.created_at, content_base64: buf.toString('base64').slice(0, 400000) });
+  });
+
   app.get('/api/agent/filedata', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
     const r = await pool.query("SELECT id,name,bytes FROM agent_files WHERE id=$1 AND agent_id=$2 AND direction='in'", [Number(req.query.id), a.id]);
