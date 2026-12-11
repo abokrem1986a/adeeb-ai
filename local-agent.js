@@ -220,6 +220,18 @@ async function buildExe(rel, outName) {
   const inst = await sh(vpip, ['install', '--disable-pip-version-check', 'pyinstaller']);
   log.push('pip install: exit ' + inst.code);
   if (inst.code !== 0) return { stderr: 'فشل تثبيت pyinstaller (غالباً مفيش إنترنت أو pip ممنوع).\n' + (inst.err || inst.out).slice(-1200), code: 1 };
+  // install any third-party imports into the same venv before building
+  const src = fs.readFileSync(full, 'utf8');
+  const mods = Array.from(new Set((src.match(/^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)/gm) || []).map(m => m.replace(/^\s*(?:from|import)\s+/, ''))));
+  const std = new Set(['os','sys','time','datetime','math','random','json','re','subprocess','pathlib','shutil','platform','tkinter','csv','sqlite3','threading','queue','collections','itertools','functools','typing','uuid','hashlib','base64','tempfile','socket','urllib','http','argparse','logging','decimal','statistics','string','glob','io','ctypes','webbrowser','textwrap','traceback','warnings','unittest','venv','zipfile','tarfile','gzip','pickle','copy','enum','dataclasses','contextlib','abc','asyncio','concurrent','multiprocessing','secrets','getpass','configparser','email','html','xml','struct','binascii','codecs','difflib','filecmp','fnmatch','fractions','gc','inspect','locale','numbers','operator','pdb','pprint','profile','pstats','select','shelve','shlex','signal','smtplib','ssl','stat','sysconfig','tokenize','unicodedata','weakref','zlib']);
+  const third = mods.filter(m => !std.has(m));
+  if (third.length) {
+    const map = { PIL: 'pillow', customtkinter: 'customtkinter', PyQt5: 'PyQt5', PyQt6: 'PyQt6', PySide2: 'PySide2', PySide6: 'PySide6', cv2: 'opencv-python', yaml: 'pyyaml', bs4: 'beautifulsoup4', docx: 'python-docx', openpyxl: 'openpyxl', qrcode: 'qrcode', matplotlib: 'matplotlib', numpy: 'numpy', pandas: 'pandas', requests: 'requests' };
+    const pkgs = third.map(m => map[m] || m);
+    const pi = await sh(vpip, ['install', '--disable-pip-version-check'].concat(pkgs));
+    log.push('pip extra: ' + pkgs.join(',') + ' exit ' + pi.code);
+    if (pi.code !== 0) return { stderr: 'البرنامج محتاج مكتبات مش موجودة ومش قادر أنزّلها: ' + pkgs.join(', ') + '\n' + (pi.err || pi.out).slice(-1200) + '\nمش هبني ملف بايظ.', code: 1 };
+  }
   const name = String(outName || path.basename(full, path.extname(full))).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'app';
   const b = await sh(vpy, ['-m', 'PyInstaller', '--onefile', '--windowed', '--noconfirm', '--name', name,
     '--distpath', path.join(DIR, 'dist'), '--workpath', path.join(DIR, 'build'), '--specpath', DIR, full]);
