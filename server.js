@@ -1174,7 +1174,9 @@ async function deepResearchV2(topic, opts) {
   const plan = await researchPlan(topic);
   const queries = plan.queries, sections = plan.sections;
   console.log('research queries', queries.length, 'sections', sections.length);
-  const { sources, corpus, trace, officialCount, communityCount } = await researchCollect(topic, queries, note);
+  const collected = await researchCollect(topic, queries, note);
+  const { sources, trace, officialCount, communityCount } = collected;
+  let corpus = collected.corpus;
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   if (Array.isArray(o.extraSources) && o.extraSources.length) {
     let extraBlock = '';
