@@ -1078,6 +1078,72 @@ async function researchCollect(topic, queries, note) {
   }
   return { sources, corpus, trace, officialCount, communityCount };
 }
+// ---------- phase 4: reviewer / quality gate ----------
+function reviewDigest(sources) {
+  const arr = Array.isArray(sources) ? sources : [];
+  return arr.slice(0, 12).map((s, i) => {
+    const n = s.n || i + 1;
+    const label = s.url || s.title || ('مصدر ' + n);
+    const text = String(s.text || s.result || '').replace(/\s+/g, ' ').slice(0, 900);
+    return '[' + n + '] ' + label + '\n' + text;
+  }).join('\n\n');
+}
+function reviewParse(txt) {
+  const m = String(txt || '').match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try { return JSON.parse(m[0]); } catch (e) { return null; }
+}
+async function reviewRun(kind, body, sources) {
+  const digest = reviewDigest(sources);
+  const hasSrc = digest.length > 40;
+  const sys = 'انت مراجع جودة صارم. بتقارن النص بالمصادر وترجع JSON بس. ممنوع تخترع مصدر أو رقم.';
+  const prompt = 'نوع المخرج: ' + kind + '\n\n' +
+    (hasSrc ? 'المصادر المتاحة (كل مصدر برقمه ولينكه ونصه):\n' + digest + '\n\n' : 'مفيش مصادر خارجية مرفقة مع المخرج ده.\n\n') +
+    'المخرج المطلوب مراجعته:\n' + String(body).slice(0, 6000) + '\n\n' +
+    'راجع المخرج وقارنه بالمصادر. طلّع JSON بالشكل ده بالحرف:\n' +
+    '{"confidence":"high|medium|low","summary":"سطر واحد","proven":[{"claim":"...","source":"[رقم] لينك"}],"unproven":[{"claim":"...","why":"...","report_value":"...","source_value":"...","report_source":"[رقم]","source_source":"[رقم]"}],"contradictions":[{"report_value":"...","report_source":"[رقم]","source_value":"...","source_source":"[رقم]"}]}\n' +
+    'قواعد: (1) أي رقم أو إصدار أو سعر أو تاريخ في المخرج لازم يطابق حرفيًا نفس الرقم في مصدر مرفق، وإلا فهو unproven. (2) لو رقم في المخرج يخالف رقم في مصدر: حطه في contradictions واكتب القيمتين ورقم كل مصدر. (3) لو مفيش مصادر: أي claim محتاج مصدر خارجي يتحط unproven بسبب «مفيش مصدر مرفق»، والثقة متبقاش high. (4) ممنوع تزويد أي معلومة مش في المخرج. (5) proven لازم يكون فيه رقم مصدر أو لينك.';
+  let obj = null;
+  for (let i = 0; i < 2 && !obj; i++) {
+    let txt = '';
+    try { txt = await withTimeout(callGemini(sys, [{ role: 'user', content: prompt }], null, false), 60000, 'review'); } catch (e) { txt = ''; }
+    obj = reviewParse(txt);
+  }
+  if (!obj) return { status: 'unavailable', confidence: '', summary: '', proven: [], unproven: [], contradictions: [] };
+  const conf = String(obj.confidence || '').toLowerCase();
+  const unp = (Array.isArray(obj.unproven) ? obj.unproven : []).slice(0, 8).map(x => ({ claim: String(x.claim || '').slice(0, 220), why: String(x.why || '').slice(0, 200), rv: String(x.report_value || '').slice(0, 120), sv: String(x.source_value || '').slice(0, 120), rs: String(x.report_source || '').slice(0, 60), ss: String(x.source_source || '').slice(0, 60) }));
+  const con = (Array.isArray(obj.contradictions) ? obj.contradictions : []).slice(0, 6).map(x => ({ rv: String(x.report_value || '').slice(0, 120), rs: String(x.report_source || '').slice(0, 60), sv: String(x.source_value || '').slice(0, 120), ss: String(x.source_source || '').slice(0, 60) }));
+  return {
+    status: (unp.length || con.length) ? 'issues' : 'clean',
+    confidence: conf === 'high' ? 'عالية' : conf === 'low' ? 'منخفضة' : conf === 'medium' ? 'متوسطة' : 'غير محددة',
+    summary: String(obj.summary || '').slice(0, 300),
+    proven: (Array.isArray(obj.proven) ? obj.proven : []).slice(0, 6).map(x => ({ claim: String(x.claim || '').slice(0, 220), source: String(x.source || '').slice(0, 160) })),
+    unproven: unp,
+    contradictions: con
+  };
+}
+function reviewSection(r) {
+  if (!r || r.status === 'unavailable') return '━━━━━━━━━━\n🔍 مراجعة الجودة\nالمراجعة ما اشتغلتش المرة دي (الموديل مردّش)، فالمخرج فوق من غير مراجعة. الثقة: غير محددة.';
+  const lines = ['━━━━━━━━━━', '🔍 مراجعة الجودة', 'الثقة: ' + r.confidence + (r.summary ? ' — ' + r.summary : '')];
+  if (r.contradictions.length) {
+    lines.push('⚠️ تعارض مع المصادر:');
+    for (const c of r.contradictions) lines.push('• المخرج بيقول «' + c.rv + '» ' + (c.rs ? '(' + c.rs + ') ' : '') + 'والمصدر بيقول «' + c.sv + '» ' + (c.ss ? '(' + c.ss + ') ' : '') + '— غير مثبت');
+  }
+  if (r.unproven.length) {
+    lines.push('❓ غير مثبت:');
+    for (const u of r.unproven) lines.push('• ' + u.claim + (u.why ? ' — ' + u.why : '') + (u.sv ? ' (المصدر بيقول: ' + u.sv + (u.ss ? ' ' + u.ss : '') + ')' : ''));
+  }
+  if (r.proven.length) {
+    lines.push('✅ مثبت من المصادر:');
+    for (const p of r.proven) lines.push('• ' + p.claim + ' — ' + p.source);
+  }
+  if (!r.proven.length && !r.unproven.length && !r.contradictions.length) lines.push('مفيش تعارض ولا claim من غير مصدر في المخرج ده.');
+  return lines.join('\n');
+}
+function reviewBodyWithSection(body, r) {
+  const flag = (r && r.status === 'issues') ? '⚠️ المخرج ده فيه عناصر غير مثبتة — شوف قسم المراجعة في الآخر.\n\n' : '';
+  return flag + String(body) + '\n\n' + reviewSection(r);
+}
 async function deepResearchV2(topic, opts) {
   const o = opts || {};
   const note = typeof o.note === 'function' ? o.note : null;
@@ -1094,6 +1160,17 @@ async function deepResearchV2(topic, opts) {
   console.log('research queries', queries.length, 'sections', sections.length);
   const { sources, corpus, trace, officialCount, communityCount } = await researchCollect(topic, queries, note);
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
+  if (Array.isArray(o.extraSources) && o.extraSources.length) {
+    for (const u of o.extraSources.slice(0, 3)) {
+      try {
+        const extraText = await readUrlText(u, 3000);
+        const n = sources.length + 1;
+        sources.push({ n: n, title: String(u).slice(0, 120), url: u, text: '', opened: true, chars: String(extraText).length, score: 0, err: '' });
+        corpus += '\n[' + n + '] ' + u + '\n' + String(extraText).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
+        console.log('research extra source', u, String(extraText).length);
+      } catch (e) { console.error('research extra source fail', u, e.message); }
+    }
+  }
   if (!corpus) throw new Error('لقيت مصادر بس مقدرتش اقرا محتواها');
   const accessed = researchDay();
   const head = '🧠 تقرير بحث: ' + String(topic).replace(/\s+/g, ' ').slice(0, 90) + '\n\n' +
@@ -1123,9 +1200,15 @@ async function deepResearchV2(topic, opts) {
     'أسباب الفشل: رفض وصول من الموقع ' + sources.filter(s=>s.errKind==='refused').length + ' — فشل اتصال ' + sources.filter(s=>s.errKind==='conn').length + ' — فشل استخراج نص ' + sources.filter(s=>s.errKind==='extract').length + ' — أخطاء تانية ' + sources.filter(s=>s.errKind==='http'||s.errKind==='server'||s.errKind==='other').length + '\n' +
     'زمن التشغيل الكامل: ' + Math.round((Date.now() - t0) / 1000) + ' ثانية';
   const out = head + '\n' + parts.join('\n\n') + '\n\n━━━━━━━━━━\nالمصادر\n' + srcLines + '\n\n' + runLog + '\n\n(بحث آلي من مصادر مفتوحة عبر Tavily وقراءة الصفحات. كل رقم مصدر مرجعه اللينك اللي فوقه، واللي مالوش مصدر مكتوب «غير مثبت».)';
-  await reportPut(topic, out);
-  console.log('research done', out.length, Date.now() - t0, 'ms');
-  return out;
+  let reviewed = out;
+  try {
+    const rv = await reviewRun('research', out, sources);
+    reviewed = reviewBodyWithSection(out, rv);
+    console.log('review research', rv.status, rv.confidence, (rv.unproven || []).length, (rv.contradictions || []).length);
+  } catch (e) { console.error('review research fail', e.message); }
+  await reportPut(topic, reviewed);
+  console.log('research done', reviewed.length, Date.now() - t0, 'ms');
+  return reviewed;
 }
 const SRC_DAY = () => new Date().toISOString().slice(0, 10);
 async function mTavily(q) {
@@ -1526,7 +1609,13 @@ async function planRun(id, opts) {
   j.plan = plan; await jobSavePlan(j);
   const done = plan.map(s => s.n + ') ' + s.title + ' — ' + (s.status === 'ok' ? 'تمام' : 'فشل: ' + s.err)).join('\n');
   const last = plan.slice().reverse().find(s => s.status === 'ok' && s.result);
-  await tgSend(j.chat_id, '✅ المهمة ' + j.id + ' خلصت (' + j.status + ')\n' + done + (last ? '\n\nآخر نتيجة:\n' + String(last.result).slice(0, 800) : ''));
+  let planOut = '✅ المهمة ' + j.id + ' خلصت (' + j.status + ')\n' + done + (last ? '\n\nآخر نتيجة:\n' + String(last.result).slice(0, 800) : '');
+  try {
+    const rv = await reviewRun('plan', planOut, plan.filter(s => s.status === 'ok' && s.result).map(s => ({ n: s.n, url: 'خطوة ' + s.n + ' — ' + s.title, text: String(s.result) })));
+    planOut = reviewBodyWithSection(planOut, rv);
+    console.log('review plan', j.id, rv.status, rv.confidence, (rv.unproven || []).length);
+  } catch (e) { console.error('review plan fail', j.id, e.message); }
+  await tgSend(j.chat_id, planOut);
   console.log('plan done', j.id, j.status);
   return j;
 }
@@ -1560,13 +1649,13 @@ function parseResearchCommand(text) {
   const m = String(text || '').trim().match(/^\/(?:research|بحث)\s+([\s\S]+)$/i);
   return m ? m[1].trim().slice(0, 4000) : '';
 }
-async function tgResearch(chatId, topic) {
+async function tgResearch(chatId, topic, opts) {
   const started = Date.now();
   await tgSend(chatId, '🧠 تمام، بدأت بحث حقيقي في مصادر مفتوحة. هياخد من دقيقة لـ ٣ دقايق، وهبعتلك التقرير على أجزاء.');
   let lastNote = 0;
   const note = async (msg) => { const now = Date.now(); if (now - lastNote < 20000) return; lastNote = now; try { await tgSend(chatId, msg); } catch (e) {} };
   try {
-    const rep = await deepResearchV2(topic, { note });
+    const rep = await deepResearchV2(topic, Object.assign({ note }, opts || {}));
     await pool.query('INSERT INTO tg_messages(chat_id,role,content) VALUES($1,$2,$3)', [chatId, 'assistant', rep]).catch(() => {});
     await tgSend(chatId, rep);
     console.log('tg research ok', chatId, rep.length, Date.now() - started);
@@ -1634,8 +1723,10 @@ app.post('/admin/run', (req, res) => {
   if (jobStatusReq) { jobStatusText(jobStatusReq[1]).then(t => tgSend(chatId, t)).catch(e => console.error('admin jobstatus', e.message)); return res.json({ ok: true, chatId: chatId, mode: 'jobstatus' }); }
   const multi = parseMultiCommand(text);
   if (multi) { multiSearchReport(chatId, multi).catch(e => console.error('admin multi fail', e.message)); return res.json({ ok: true, chatId: chatId, mode: 'multi' }); }
-  tgResearch(chatId, text).catch(e => console.error('admin run fail', e.message));
-  return res.json({ ok: true, chatId: chatId });
+  const srcList = (text.match(/#src:\S+/g) || []).map(x => x.slice(5));
+  const cleanAsk = text.replace(/#src:\S+/g, '').trim();
+  tgResearch(chatId, cleanAsk, srcList.length ? { extraSources: srcList } : {}).catch(e => console.error('admin run fail', e.message));
+  return res.json({ ok: true, chatId: chatId, extraSources: srcList.length });
 });
 app.post('/admin/chat', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
@@ -1889,6 +1980,13 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
   }
   if (modelNote) reply = modelNote + reply;
+  if (reply && reply.length > 1200) {
+    try {
+      const rv = await reviewRun('answer', reply, []);
+      reply = reviewBodyWithSection(reply, rv);
+      console.log('review answer', rv.status, rv.confidence, reply.length);
+    } catch (e) { console.error('review answer fail', e.message); }
+  }
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
   if (channel === 'tg') {
     pool.query(`SELECT count(*)::int c FROM ${cfg.messages} WHERE ${cfg.idCol}=$1`, [uid])
