@@ -155,7 +155,7 @@ function run(task) {
   if (DANGER.test(cmd) && !task.approved) return { refused: true };
   const g = guardCommand(cmd);
   if (g && g.media) return { media: g.media };
-  if (g && g.jail) return { jail: g.jail };
+  if (g && g.jail && !task.approved) return { jail: g.jail };
   const isWin = process.platform === 'win32';
   let shell = isWin ? 'cmd.exe' : '/bin/sh';
   let flag = isWin ? ['/c', cmd] : ['-c', cmd];
