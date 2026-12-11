@@ -355,7 +355,9 @@ async function elevenQuotaCheck() {
   } catch (e) { console.error('eleven quota check fail', e.message); }
   return elevenQuota;
 }
+const TTS_OFF = true;
 async function elevenTtsMp3(text) {
+  if (TTS_OFF) throw new Error('TTS_OFF_TEXT_ONLY');
   if (!ELEVEN_KEY) throw new Error('NO_ELEVEN_KEY');
   const clean = voiceTextFor(text, ELEVEN_MAX_CHARS);
   if (!clean) throw new Error('EMPTY');
@@ -384,6 +386,7 @@ async function elevenTtsMp3(text) {
 }
 const GEMINI_TTS_MAX_CHARS = Number(process.env.GEMINI_TTS_MAX_CHARS || 6000);
 async function geminiTtsWav(text) {
+  if (TTS_OFF) throw new Error('TTS_OFF_TEXT_ONLY');
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('NO_KEY');
   const body = {
@@ -438,6 +441,7 @@ function ttsTimeout(p, ms, label) {
   ]);
 }
 async function voiceChain(text) {
+  if (TTS_OFF) throw new Error('TTS_OFF_TEXT_ONLY');
   const plain = voiceTextFor(text, 0);
   if (!plain) throw new Error('EMPTY_TEXT');
   if (ELEVEN_SKIP_OVER > 0 && plain.length > ELEVEN_SKIP_OVER) {
@@ -1170,9 +1174,7 @@ async function deepResearchV2(topic, opts) {
   const plan = await researchPlan(topic);
   const queries = plan.queries, sections = plan.sections;
   console.log('research queries', queries.length, 'sections', sections.length);
-  const collected = await researchCollect(topic, queries, note);
-  const { sources, trace, officialCount, communityCount } = collected;
-  let corpus = collected.corpus;
+  const { sources, corpus, trace, officialCount, communityCount } = await researchCollect(topic, queries, note);
   if (!sources.length) throw new Error('مفيش مصادر اتلاقت للموضوع ده');
   if (Array.isArray(o.extraSources) && o.extraSources.length) {
     let extraBlock = '';
@@ -1863,7 +1865,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     catch (e) { console.error('research', e.status || '', e.message); rep = 'معلش، البحث العميق وقع: ' + String(e.message).slice(0, 120); }
     await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', rep]);
     await send(uid, rep);
-    if (!u.voice_off && (sendVoice || sendAudio)) {
+    if (false) {
       const t0 = Date.now();
       const deliver = (buf, mime) => (sendVoice ? sendVoice(uid, buf, mime, rep.slice(0, 900)) : sendAudio(uid, buf, rep.slice(0, 900)));
       voiceChain(rep).then(r => { console.log(channel, 'tts ok', r.engine, uid, r.buf.length, (Date.now() - t0) + 'ms'); return deliver(r.buf, r.mime); })
@@ -2011,7 +2013,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       .then(r => { if (r.rows[0] && r.rows[0].c % 4 === 0) return tgUpdateMemory(uid); })
       .catch(e => console.log('tg mem count fail', String(e.message || e).slice(0, 60)));
   }
-  const wantVoice = voiceMatch || heard || !u.voice_off;
+  const wantVoice = false;
   await send(uid, reply);
   if (wantVoice && (sendVoice || sendAudio)) {
     const t0 = Date.now();
