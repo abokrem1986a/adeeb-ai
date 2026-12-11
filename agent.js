@@ -363,23 +363,27 @@ module.exports = function registerAgent(app, deps) {
   }
   const EXT_DANGER = /\b(rm|rmdir|rd|del|erase|remove-item|format|shutdown|stop-computer|restart-computer|reg\s+(add|delete)|net\s+user|icacls|takeown|wsl|invoke-expression|iex|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget)\b/i;
 
+  async function extAgent() {
+    await ready;
+    const r = await pool.query("SELECT id,machine,version,last_seen,owner_chat,(last_seen > now() - interval '45 seconds') AS fresh FROM agents ORDER BY last_seen DESC NULLS LAST LIMIT 1");
+    return r.rows[0] || null;
+  }
+
   app.get('/ext/v1/agent', async (req, res) => {
     if (!extGuard(req, res)) return;
-    await ready;
-    const a = await online();
+    const a = await extAgent();
     if (!a) return res.json({ connected: false, machine: null, version: null, last_seen: null });
-    return res.json({ connected: true, machine: a.machine, version: a.version || null, last_seen: a.last_seen });
+    return res.json({ connected: Boolean(a.fresh), machine: a.machine, version: a.version || null, last_seen: a.last_seen, age_seconds: a.last_seen ? Math.round((Date.now() - new Date(a.last_seen).getTime()) / 1000) : null });
   });
 
   app.post('/ext/v1/tasks', async (req, res) => {
     if (!extGuard(req, res)) return;
-    await ready;
-    const command = String((req.body && req.body.command) || '').slice(0, 2000);
+    const command = String((req.body && req.body.command) || '').trim().slice(0, 2000);
     if (!command) return res.status(400).json({ error: 'command is required' });
-    const a = await online();
-    if (!a) return res.status(409).json({ error: 'agent offline', connected: false });
+    const a = await extAgent();
+    if (!a || !a.fresh) return res.status(409).json({ error: 'agent offline', connected: false });
     const need = EXT_DANGER.test(command) || Boolean(req.body && req.body.need_approval);
-    const q = await queue(a.owner_chat || String((req.body && req.body.chat_id) || ''), command, need, a.id, 'ext');
+    const q = await queue(a.owner_chat || '', command, need, a.id, 'ext');
     if (q && q.error === 'offline') return res.status(409).json({ error: 'agent offline', connected: false });
     return res.status(202).json({ id: q.id, status: q.status, needs_approval: q.status === 'awaiting_approval', agent: a.machine });
   });
