@@ -2026,8 +2026,11 @@ const SCRIPT_SYS = 'اكتب كود بايثون فقط لطلب المستخد�
 function agentScriptIntent(t) {
   const s = String(t || '').trim();
   if (!s || s.length > 400 || s.startsWith('/')) return '';
-  if (!/(python|بايثون)/i.test(s)) return '';
-  if (!/(سكربت|سكريبت|script|برنامج|كود|code|اكتب|اعمل|انشئ|أنشئ|عايز|محتاج)/i.test(s)) return '';
+  if (/(جافا\s*سكريبت|javascript|node|html|css|php|react|sql|bash|shell|powershell)/i.test(s)) return '';
+  const asksScript = /(سكربت|سكريبت|script|برنامج\s*صغير|كود|code)/i.test(s);
+  const asksWrite = /(اكتب|اعمل|سوّي|سوي|اعملي|انشئ|أنشئ|عايز|محتاج|شغل|نفذ|جرب|اختبر)/i.test(s);
+  const py = /(python|بايثون)/i.test(s);
+  if (!(py && asksWrite) && !(asksScript && asksWrite)) return '';
   return s;
 }
 function scriptFileName(t) {
