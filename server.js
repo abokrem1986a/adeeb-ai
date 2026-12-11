@@ -1995,6 +1995,54 @@ function codeFileFor(reply) {
   return { buf: Buffer.from(code + '\n', 'utf8'), name: name, note: note, prose: prose };
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
+  const cmd = String(rawText || '').trim();
+  if (channel === 'tg' && cmd.startsWith('/')) {
+    try {
+      const m = cmd.match(/^\/(newproject|project|write|file|ls|rm|step|done)\b\s*([\s\S]*)$/i);
+      if (m) {
+        const verb = m[1].toLowerCase(), rest = (m[2] || '').trim();
+        if (verb === 'newproject') {
+          if (!rest) return send(userId, 'اكتب اسم المشروع: /newproject اسم');
+          const p = await projects.create(userId, rest);
+          return send(userId, 'المشروع «' + p.name + '» جاهز. اكتب الملفات بـ /write مسار/الملف ثم الكود.');
+        }
+        let p = await projects.active(userId);
+        if (verb === 'project' && rest) p = (await projects.byName(userId, rest)) || p;
+        if (!p) return send(userId, 'مفيش مشروع شغال. ابدأ بـ /newproject اسم');
+        if (verb === 'project' || verb === 'ls') {
+          const st = await projects.steps(p.id);
+          return send(userId, 'المشروع: ' + p.name + '\n\n' + await projects.tree(p.id) + (st.length ? '\n\nالخطوات:\n' + st.map(x => x.id + '. ' + (x.status === 'done' ? '✓ ' : '• ') + x.title).join('\n') : ''));
+        }
+        if (verb === 'write') {
+          const sp = rest.indexOf(' ');
+          if (sp < 1) return send(userId, 'الصيغة: /write مسار/الملف ثم الكود في نفس الرسالة');
+          const path = rest.slice(0, sp), body = rest.slice(sp + 1);
+          const saved = await projects.write(p.id, path, body);
+          return send(userId, 'اتحفظ: ' + saved + ' (' + body.length + ' حرف) في مشروع ' + p.name);
+        }
+        if (verb === 'file') {
+          const f = await projects.read(p.id, rest);
+          if (!f) return send(userId, 'مفيش ملف بالمسار ده: ' + rest);
+          return send(userId, f.content);
+        }
+        if (verb === 'rm') {
+          const ok = await projects.remove(p.id, rest);
+          return send(userId, ok ? 'اتمسح: ' + rest : 'مفيش ملف بالمسار ده.');
+        }
+        if (verb === 'step') {
+          const st = await projects.addStep(p.id, rest);
+          return send(userId, 'خطوة جديدة رقم ' + st.id + ': ' + st.title);
+        }
+        if (verb === 'done') {
+          const st = await projects.doneStep(p.id, rest);
+          return send(userId, st ? 'خلصت: ' + st.title : 'مفيش خطوة بالرقم ده.');
+        }
+      }
+    } catch (e) {
+      console.error('project cmd fail', e.message);
+      return send(userId, 'حصلت مشكلة في أمر المشروع: ' + String(e.message || e).slice(0, 120));
+    }
+  }
   const cfg = BOT_CHANNELS[channel];
   const uid = String(userId);
   const hasImage = mediaAtt && mediaAtt.mime && mediaAtt.mime.startsWith('image/');
@@ -3617,6 +3665,7 @@ function apkRefuseCode(cid, reason) {
 }
 
 const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
+const projects = require('./projects')(pool);
 // Fixed, read-only public domain lookup commands. No model or command interpreter.
 const lookupNet = require('node:net');
 const lookupUrl = require('node:url');
