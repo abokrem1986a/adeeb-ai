@@ -1225,8 +1225,15 @@ function reviewSection(r) {
   return lines.join('\n');
 }
 function reviewBodyWithSection(body, r) {
-  const flag = (r && r.status === 'issues') ? '⚠️ المخرج ده فيه عناصر غير مثبتة — شوف قسم المراجعة في الآخر.\n\n' : '';
-  return flag + String(body) + '\n\n' + reviewSection(r);
+  let text = String(body || '');
+  const banner = '⚠️ المخرج ده فيه عناصر غير مثبتة.';
+  const reBanner = /^\s*⚠️ المخرج ده فيه عناصر غير مثبتة[^\n]*\n*/gm;
+  text = text.replace(reBanner, '').replace(/\n\n\n+/g, '\n\n').trim();
+  const sec = reviewSection(r);
+  const hasSec = sec && text.includes(sec.slice(0, 40));
+  if (sec && !hasSec) text = text.replace(/\n*🔍 مراجعة الجودة[\s\S]*$/m, '').trim();
+  const flag = (r && r.status === 'issues') ? banner + '\n\n' : '';
+  return flag + text;
 }
 async function deepResearchV2(topic, opts) {
   const o = opts || {};
