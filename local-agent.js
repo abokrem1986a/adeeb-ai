@@ -7,7 +7,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const zlib = require('zlib');
 
-const VERSION = '1.9.7';
+const VERSION = '1.9.8';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -512,6 +512,44 @@ function safeName(n) {
   return String(n || 'file.bin').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '_').slice(0, 120) || 'file.bin';
 }
 
+
+async function sendFileChunked(name, buf) {
+  const id = 'f' + Date.now() + Math.floor(Math.random() * 1000);
+  const CH = 3 * 1024 * 1024;
+  const total = Math.ceil(buf.length / CH) || 1;
+  for (let i = 0; i < total; i++) {
+    const part = buf.subarray(i * CH, Math.min(buf.length, (i + 1) * CH));
+    let ok = false, lastErr = null;
+    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      try {
+        const r = await fetch(BASE + '/api/agent/file-chunk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-agent-token': TOKEN },
+          body: JSON.stringify({ id: id, name: name, index: i, total: total, content_base64: part.toString('base64') }),
+        });
+        if (!r.ok) throw new Error('chunk ' + i + ' -> ' + r.status);
+        ok = true;
+      } catch (e) {
+        lastErr = e;
+        log('chunk ' + i + ' attempt ' + (attempt + 1) + ' failed: ' + e.message);
+        await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+      }
+    }
+    if (!ok) return { stdout: '', stderr: 'رفع الملف فشل عند الجزء ' + (i + 1) + ' من ' + total + ': ' + String((lastErr && lastErr.message) || ''), code: 1 };
+  }
+  try {
+    const r = await fetch(BASE + '/api/agent/file-done', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agent-token': TOKEN },
+      body: JSON.stringify({ id: id, name: name, total: total }),
+    });
+    const j = await r.json().catch(() => ({}));
+    return { stdout: j.delivered ? 'الملف اتبعت في الشات: ' + name : 'الملف اتخزن بس الإرسال فشل: ' + (j.error || j.reason || ''), code: j.delivered ? 0 : 1 };
+  } catch (e) {
+    return { stdout: '', stderr: 'تجميع الملف فشل: ' + String(e.message || e), code: 1 };
+  }
+}
+
 async function sendFile(rel) {
   const raw = String(rel || '').trim();
   const isAbs = /^[A-Za-z]:[\\/]/.test(raw) || /^[\\/]/.test(raw);
@@ -526,7 +564,7 @@ async function sendFile(rel) {
   let buf;
   try { buf = fs.readFileSync(full); } catch (e) { return { stderr: 'مش لاقي الملف: ' + rel, code: 1 }; }
   if (buf.length > 45 * 1024 * 1024) return { stderr: 'الملف أكبر من حد تليجرام (45 ميجا)', code: 1 };
-  const j = await post('/api/agent/file', { name: path.basename(full), content_base64: buf.toString('base64'), caption: 'من الجهاز: ' + path.basename(full) });
+  const j = await sendFileChunked(path.basename(full), buf);
   return { stdout: j.delivered ? 'الملف اتبعت في الشات: ' + path.basename(full) : 'الملف اتخزن بس الإرسال فشل: ' + (j.error || j.reason || ''), code: j.delivered ? 0 : 1 };
 }
 
@@ -861,7 +899,7 @@ function ensureAutostart() {
       'found = False',
       'For Each p In list',
       '  If Not IsNull(p.CommandLine) Then',
-      '    If InStr(p.CommandLine, "local-agent.js") > 0 Then found = True',
+      '    If InStr(LCase(p.CommandLine), "agent.js") > 0 Then found = True',
       '  End If',
       'Next',
       'If Not found Then',

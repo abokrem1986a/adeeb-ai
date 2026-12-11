@@ -320,6 +320,38 @@ module.exports = function registerAgent(app, deps) {
     res.setHeader('x-bundle-sha256', String(r.rows[0].sha256 || ''));
     return res.send(Buffer.from(r.rows[0].bytes));
   });
+  app.post('/api/agent/file-chunk', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    await ready;
+    const b = req.body || {};
+    const id = String(b.id || '').slice(0, 40);
+    const idx = Number(b.index);
+    const total = Number(b.total);
+    const b64 = String(b.content_base64 || '');
+    if (!id || !b64 || !(idx >= 0) || !(total > 0)) return res.status(400).json({ error: 'bad input' });
+    await pool.query('CREATE TABLE IF NOT EXISTS agent_chunks (id TEXT, agent_id INT, idx INT, name TEXT, bytes BYTEA, PRIMARY KEY (id, idx))');
+    await pool.query('INSERT INTO agent_chunks(id,agent_id,idx,name,bytes) VALUES($1,$2,$3,$4,$5) ON CONFLICT (id,idx) DO UPDATE SET bytes=EXCLUDED.bytes', [id, a.id, idx, String(b.name || 'file.bin').slice(0, 120), Buffer.from(b64, 'base64')]);
+    return res.json({ ok: true, id: id, index: idx, total: total });
+  });
+  app.post('/api/agent/file-done', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    await ready;
+    const b = req.body || {};
+    const id = String(b.id || '').slice(0, 40);
+    const total = Number(b.total) || 0;
+    const r = await pool.query('SELECT idx,bytes FROM agent_chunks WHERE id=$1 AND agent_id=$2 ORDER BY idx', [id, a.id]);
+    if (!r.rows.length) return res.status(404).json({ error: 'no chunks' });
+    if (total && r.rows.length !== total) return res.status(400).json({ error: 'missing chunks', have: r.rows.length, want: total });
+    const buf = Buffer.concat(r.rows.map(x => Buffer.from(x.bytes)));
+    await pool.query('DELETE FROM agent_chunks WHERE id=$1 AND agent_id=$2', [id, a.id]);
+    const name = String(b.name || 'file.bin').slice(0, 120);
+    await pool.query("INSERT INTO agent_files(agent_id,direction,name,bytes) VALUES($1,'out',$2,$3)", [a.id, name, buf]);
+    const chatId = await ownerChat(a.id);
+    if (!chatId) return res.json({ ok: true, stored: true, delivered: false, reason: 'no owner chat' });
+    try { await tgSendFile(chatId, buf, name, 'من الجهاز: ' + name); }
+    catch (e) { return res.json({ ok: true, stored: true, delivered: false, error: String((e && e.message) || e).slice(0, 160) }); }
+    return res.json({ ok: true, stored: true, delivered: true, name: name, bytes: buf.length });
+  });
   app.get('/api/agent/filedata', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
     const r = await pool.query("SELECT id,name,bytes FROM agent_files WHERE id=$1 AND agent_id=$2 AND direction='in'", [Number(req.query.id), a.id]);
