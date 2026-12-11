@@ -7,7 +7,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const zlib = require('zlib');
 
-const VERSION = '1.9.6';
+const VERSION = '1.9.7';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -893,6 +893,9 @@ async function post(p, body) {
   return r.json();
 }
 
+process.on('unhandledRejection', (e) => { try { log('unhandled rejection: ' + String((e && e.message) || e)); } catch (x) {} });
+process.on('uncaughtException', (e) => { try { log('uncaught: ' + String((e && e.message) || e)); } catch (x) {} });
+
 (async () => {
   try { process.title = 'Instinct Local Agent'; } catch (e) {}
   console.log('Instinct Local Agent ' + VERSION + ' - workspace: ' + DIR);
@@ -917,6 +920,16 @@ async function post(p, body) {
       if (task) {
         const tc = String(task.command).trim();
         if (tc.startsWith('@sendfile ')) {
+          try {
+            const out = await sendFile(tc.slice(10).trim());
+            await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+          } catch (e) {
+            log('sendfile crashed: ' + e.message);
+            try { await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'إرسال الملف فشل: ' + String(e.message || e).slice(0, 200), exit_code: 1, hostname: os.hostname() }); } catch (e2) {}
+          }
+          continue;
+        }
+        if (false) {
           const out = await sendFile(tc.slice(10).trim());
           await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
         } else if (tc.startsWith('@putfile ')) {
