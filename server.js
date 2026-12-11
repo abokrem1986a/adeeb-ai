@@ -2417,7 +2417,10 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       return;
     } catch (e) { console.log('task job fail', String(e.message || e).slice(0, 80)); }
   }
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.';
+  let agentOnlineNow = null;
+  try { agentOnlineNow = await agentBridge.online(String(uid)); } catch (e) { agentOnlineNow = null; }
+  const AGENT_ONLINE_RULE = agentOnlineNow ? ' [قاعدة ملزمة: فيه وكيل متصل بجهاز المستخدم دلوقتي. ممنوع تماماً تكتب أي كود في الرد، وممنوع أي بلوك كود أو سطر أوامر أو سكربت، وممنوع تقول له يفتح محرر أو Terminal أو ينفذ حاجة بنفسه، وممنوع أي أقسام تعليمية تشرح الكود خطوة بخطوة. الرد يكون: إيه اللي اتعمل على جهازه، اسم الملف ومساره لو فيه ملف، والنتيجة الحقيقية اللي رجعت من جهازه، وجملة واحدة بس معناها. لو طلب يشوف الكود صراحةً ساعتها بس اكتبه.]' : '';
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.' + AGENT_ONLINE_RULE;
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
