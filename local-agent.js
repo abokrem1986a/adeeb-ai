@@ -82,6 +82,14 @@ function buildReport(connected) {
   ].join('\n');
 }
 
+function diskAscii() {
+  try {
+    const st = fs.statfsSync(DIR);
+    const free = st.bavail * st.bsize, total = st.blocks * st.bsize;
+    return Math.round(free / 1073741824) + ' GB free of ' + Math.round(total / 1073741824) + ' GB';
+  } catch (e) { return 'not available'; }
+}
+
 function consoleReport(connected) {
   const gb = n => Math.round(n / 1073741824 * 10) / 10;
   const load = os.loadavg ? os.loadavg()[0].toFixed(2) : '?';
@@ -94,7 +102,7 @@ function consoleReport(connected) {
     'Connection: ' + (connected ? 'connected' : 'disconnected'),
     'CPU: ' + os.cpus().length + ' cores, load ' + load,
     'RAM: ' + gb(os.freemem()) + ' GB free of ' + gb(os.totalmem()) + ' GB',
-    'Disk: ' + disk(),
+    'Disk: ' + diskAscii(),
     'Time: ' + new Date().toISOString()
   ].join('\n');
 }
