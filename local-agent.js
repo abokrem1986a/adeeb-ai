@@ -54,8 +54,9 @@ function buildReport(connected) {
   ].join('\n');
 }
 
-function reportHash(r) {
-  return require('crypto').createHash('sha1').update(r.replace(/^الوقت:.*$/m, '')).digest('hex');
+function reportHash() {
+  const stable = [process.platform, os.release(), process.arch, VERSION].join('|');
+  return require('crypto').createHash('sha1').update(stable).digest('hex');
 }
 
 async function sendReport(connected) {
@@ -64,7 +65,7 @@ async function sendReport(connected) {
   console.log(text);
   try { const j = await post('/api/agent/report', { report: text }); console.log('report sent: delivered=' + j.delivered); }
   catch (e) { console.error('report failed: ' + e.message); }
-  try { fs.writeFileSync(path.join(DIR, '.agent-report-hash'), reportHash(text)); } catch (e) {}
+  try { fs.writeFileSync(path.join(DIR, '.agent-report-hash'), reportHash()); } catch (e) {}
   return text;
 }
 
@@ -99,7 +100,7 @@ async function post(p, body) {
       const { task } = await post('/api/agent/poll', {});
       if (!connected) {
         connected = true;
-        const h = reportHash(buildReport(true));
+        const h = reportHash();
         if (h !== lastHash) await sendReport(true);
       }
       if (task) {
