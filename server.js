@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const path = require('path');
 const app = express();
 app.use('/api/agent/file', express.json({ limit: '64mb' }));
+app.use('/admin/agent-bundle', express.json({ limit: '64mb' }));
 app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 const BRAND = process.env.BRAND_NAME || 'أديب AI';

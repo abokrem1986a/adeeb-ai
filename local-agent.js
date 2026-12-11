@@ -5,8 +5,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const zlib = require('zlib');
 
-const VERSION = '1.9.5';
+const VERSION = '1.9.6';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -198,13 +199,28 @@ function cuInstall() {
   });
 }
 
+async function cuBundleFetch() {
+  const r = await fetch(BASE + '/api/agent/bundle', { headers: { 'x-agent-token': TOKEN } });
+  if (!r.ok) throw new Error('تنزيل حزمة المكتبات فشل: ' + r.status);
+  const gz = Buffer.from(await r.arrayBuffer());
+  const man = JSON.parse(zlib.gunzipSync(gz).toString('utf8'));
+  const list = man.files || [];
+  if (!list.length) throw new Error('حزمة المكتبات فاضية');
+  for (const f of list) {
+    const dest = path.join(__dirname, 'node_modules', String(f.p || '').replace(/^\/+/, ''));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, Buffer.from(String(f.b || ''), 'base64'));
+  }
+  log('cu bundle extracted ' + list.length + ' files');
+  return list.length;
+}
+
 async function cuLoad() {
   if (cuLibs) return cuLibs;
   try { cuLibs = cuRequire(); return cuLibs; } catch (e) { log('cu deps missing: ' + e.message); }
   if (cuInstallTried) throw new Error('مكتبات التحكم مش متثبتة');
   cuInstallTried = true;
-  const r = await cuInstall();
-  if (!r.ok) throw new Error('تثبيت مكتبات التحكم فشل: ' + (r.err || r.out).slice(0, 300));
+  try { await cuBundleFetch(); } catch (e) { log('bundle fetch failed: ' + e.message); throw new Error('مكتبات التحكم مش موجودة ومحاولة تنزيلها فشلت: ' + String(e.message || e).slice(0, 200)); }
   cuLibs = cuRequire();
   return cuLibs;
 }

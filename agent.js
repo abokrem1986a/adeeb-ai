@@ -289,6 +289,27 @@ module.exports = function registerAgent(app, deps) {
     return { ok: true, id: ins.rows[0].id, task: q.id };
   }
 
+  app.post('/admin/agent-bundle', async (req, res) => {
+    const want = process.env.ADMIN_TOKEN || '';
+    if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+    const b64 = String((req.body && req.body.content_base64) || '');
+    if (!b64) return res.status(400).json({ error: 'no content' });
+    const buf = Buffer.from(b64, 'base64');
+    if (!buf.length) return res.status(400).json({ error: 'empty' });
+    await ready;
+    await pool.query('CREATE TABLE IF NOT EXISTS agent_bundle (id SERIAL PRIMARY KEY, sha256 TEXT NOT NULL, bytes BYTEA NOT NULL, created_at TIMESTAMPTZ DEFAULT now())');
+    const sha = crypto.createHash('sha256').update(buf).digest('hex');
+    const r = await pool.query('INSERT INTO agent_bundle(sha256,bytes) VALUES($1,$2) RETURNING id', [sha, buf]);
+    return res.json({ ok: true, id: r.rows[0].id, sha256: sha, size: buf.length });
+  });
+  app.get('/api/agent/bundle', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    await ready;
+    const r = await pool.query('SELECT bytes,sha256 FROM agent_bundle ORDER BY id DESC LIMIT 1');
+    if (!r.rows.length) return res.status(404).json({ error: 'no bundle' });
+    res.setHeader('x-bundle-sha256', String(r.rows[0].sha256 || ''));
+    return res.send(Buffer.from(r.rows[0].bytes));
+  });
   app.get('/api/agent/filedata', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
     const r = await pool.query("SELECT id,name,bytes FROM agent_files WHERE id=$1 AND agent_id=$2 AND direction='in'", [Number(req.query.id), a.id]);
