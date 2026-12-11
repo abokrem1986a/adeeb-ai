@@ -11,6 +11,11 @@ module.exports = function registerAgent(app, deps) {
       chat_id TEXT NOT NULL, command TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'awaiting_approval',
       stdout TEXT, stderr TEXT, exit_code INT, created_at TIMESTAMPTZ DEFAULT now(),
       started_at TIMESTAMPTZ, finished_at TIMESTAMPTZ);
+    ALTER TABLE agents ADD COLUMN IF NOT EXISTS owner_chat TEXT;
+    CREATE TABLE IF NOT EXISTS agent_reports (
+      id SERIAL PRIMARY KEY, agent_id INT REFERENCES agents(id) ON DELETE CASCADE,
+      machine TEXT, report TEXT NOT NULL, delivered BOOLEAN NOT NULL DEFAULT false,
+      send_error TEXT, created_at TIMESTAMPTZ DEFAULT now());
   `).catch(e => console.error('agent tables', e.message));
 
   const hash = t => crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -23,9 +28,9 @@ module.exports = function registerAgent(app, deps) {
     return r.rows[0];
   };
 
-  async function register(machine, token) {
+  async function register(machine, token, chatId) {
     await ready;
-    const r = await pool.query('INSERT INTO agents(machine,token_hash) VALUES($1,$2) ON CONFLICT(token_hash) DO UPDATE SET machine=$1 RETURNING id,machine', [String(machine).slice(0,80), hash(token)]);
+    const r = await pool.query('INSERT INTO agents(machine,token_hash,owner_chat) VALUES($1,$2,$3) ON CONFLICT(token_hash) DO UPDATE SET machine=$1, owner_chat=COALESCE($3, agents.owner_chat) RETURNING id,machine', [String(machine).slice(0,80), hash(token), chatId ? String(chatId) : null]);
     return r.rows[0];
   }
   async function online() {
@@ -33,6 +38,16 @@ module.exports = function registerAgent(app, deps) {
     const r = await pool.query("SELECT id,machine,last_seen FROM agents WHERE last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1");
     return r.rows[0] || null;
   }
+  async function ownerChat(agentId) {
+    try {
+      const r = await pool.query('SELECT owner_chat FROM agents WHERE id=$1', [agentId]);
+      if (r.rows[0] && r.rows[0].owner_chat) return String(r.rows[0].owner_chat);
+      const t = await pool.query('SELECT chat_id FROM agent_tasks WHERE agent_id=$1 ORDER BY id DESC LIMIT 1', [agentId]);
+      if (t.rows[0]) return String(t.rows[0].chat_id);
+    } catch (e) { console.error('owner chat', e.message); }
+    return process.env.OWNER_CHAT_ID ? String(process.env.OWNER_CHAT_ID) : null;
+  }
+
   async function queue(chatId, command, needApproval) {
     await ready;
     const a = await online();
@@ -80,5 +95,31 @@ module.exports = function registerAgent(app, deps) {
     }
     res.json({ ok: true, stored: true });
   });
-  return { ready, register, online, queue, approve, stopAll, pending };
+  app.post('/api/agent/report', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    await ready;
+    const text = String((req.body || {}).report || '').slice(0, 4000);
+    if (!text.trim()) return res.status(400).json({ error: 'empty report' });
+    const chatId = await ownerChat(a.id);
+    const ins = await pool.query('INSERT INTO agent_reports(agent_id,machine,report) VALUES($1,$2,$3) RETURNING id', [a.id, a.machine, text]);
+    if (!chatId) {
+      await pool.query('UPDATE agent_reports SET send_error=$2 WHERE id=$1', [ins.rows[0].id, 'no owner chat known']);
+      return res.json({ ok: true, stored: true, delivered: false, reason: 'no owner chat' });
+    }
+    const body = '🖥️ تقرير الجهاز — ' + a.machine + '\n\n' + text;
+    try { await pool.query("INSERT INTO tg_messages(chat_id,role,content) VALUES($1,'assistant',$2)", [chatId, body]); }
+    catch (e) { console.error('agent report store', e.message); }
+    try {
+      await tgSend(chatId, body);
+      await pool.query('UPDATE agent_reports SET delivered=true WHERE id=$1', [ins.rows[0].id]);
+      return res.json({ ok: true, stored: true, delivered: true, report_id: ins.rows[0].id, chat_id: chatId });
+    } catch (e) {
+      const msg = String(e.message || e).slice(0, 160);
+      console.error('agent report send failed', msg);
+      await pool.query('UPDATE agent_reports SET send_error=$2 WHERE id=$1', [ins.rows[0].id, msg]);
+      try { await pool.query("INSERT INTO tg_messages(chat_id,role,content) VALUES($1,'assistant',$2)", [chatId, '(إرسال تقرير الجهاز لتليجرام فشل: ' + msg.slice(0, 120) + ')']); } catch (e2) {}
+      return res.json({ ok: true, stored: true, delivered: false, error: msg });
+    }
+  });
+  return { ready, register, online, queue, approve, stopAll, pending, ownerChat };
 };

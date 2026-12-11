@@ -1996,13 +1996,13 @@ function codeFileFor(reply) {
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
-  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent)\b/i.test(cmd0)) {
+  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report)\b/i.test(cmd0)) {
     try {
-      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent)\b\s*([\s\S]*)$/i);
+      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report)\b\s*([\s\S]*)$/i);
       const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
       if (v === 'addagent') {
         const tok = require('crypto').randomBytes(24).toString('hex');
-        const a = await agentBridge.register(arg || 'pc', tok);
+        const a = await agentBridge.register(arg || 'pc', tok, userId);
         return send(userId, 'الوكيل اتسجل: ' + a.machine + ' (id ' + a.id + ')\nالتوكن ده بيظهر مرة واحدة بس، حطه في تشغيل الوكيل:\n' + tok);
       }
       if (v === 'agent') {
@@ -2019,6 +2019,11 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       if (v === 'approve') {
         const ok = await agentBridge.approve(arg);
         return send(userId, ok ? 'اتوافق على الأمر رقم ' + ok.id + ' وبيتنفذ دلوقتي.' : 'مفيش أمر مستني موافقة بالرقم ده.');
+      }
+      if (v === 'report') {
+        const q = await agentBridge.queue(userId, '@report', false);
+        if (q.error === 'offline') return send(userId, 'التنفيذ مش متاح دلوقتي: الوكيل مش متصل.');
+        return send(userId, 'طلبت تقرير جديد من الجهاز، هيوصل في الشات كام ثانية.');
       }
       if (v === 'stopagent') {
         const n = await agentBridge.stopAll(userId);

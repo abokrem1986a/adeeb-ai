@@ -1,27 +1,78 @@
 #!/usr/bin/env node
 // Instinct Local Agent - runs tasks from the adeeb-ai bot on this machine.
-// Usage: node local-agent.js --url https://adeeb-ai.onrender.com --token YOUR_TOKEN --dir C:\work
+// Usage: node agent.js --url https://adeeb-ai.onrender.com --token YOUR_TOKEN --dir "Instinct Workspace"
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
+const VERSION = '1.0.0';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
 const DIR = path.resolve(arg('dir', './work'));
-const DANGER = /\b(rm|rmdir|del|erase|format|mkfs|shutdown|reg\s+delete|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget|curl\s+-o|Invoke-WebRequest)\b/i;
+const DANGER = /\b(rm|rmdir|del|erase|format|mkfs|shutdown|reg\s+delete|pip\s+install|npm\s+i|npm\s+install|apt|choco|winget)\b/i;
 
 if (!BASE || !TOKEN) { console.error('محتاج --url و --token'); process.exit(1); }
 fs.mkdirSync(DIR, { recursive: true });
+
+function unsafe(cmd) {
+  const s = String(cmd || '');
+  if (/[A-Za-z]:[\\/]/.test(s)) return 'مسار مطلق على ويندوز';
+  if (/(^|[\s"'])\//.test(s)) return 'مسار مطلق';
+  if (s.includes('..')) return 'خروج من المجلد بـ ..';
+  return null;
+}
 
 function inside(p) {
   const full = path.resolve(DIR, p || '.');
   return full === DIR || full.startsWith(DIR + path.sep);
 }
 
+function disk() {
+  try {
+    const st = fs.statfsSync(DIR);
+    const free = st.bavail * st.bsize, total = st.blocks * st.bsize;
+    return Math.round(free / 1073741824) + ' جيجا فاضي من ' + Math.round(total / 1073741824) + ' جيجا';
+  } catch (e) { return 'مش متاح'; }
+}
+
+function buildReport(connected) {
+  const gb = n => Math.round(n / 1073741824 * 10) / 10;
+  const load = os.loadavg ? os.loadavg()[0].toFixed(2) : '?';
+  return [
+    'النظام: ' + process.platform + ' ' + os.release() + (process.platform === 'win32' ? ' (Windows)' : ''),
+    'المعمارية: ' + process.arch,
+    'نسخة الوكيل: ' + VERSION,
+    'نسخة Node: ' + process.version,
+    'مجلد العمل: ' + DIR,
+    'الاتصال: ' + (connected ? 'متصل بالبوت' : 'غير متصل'),
+    'المعالجات: ' + os.cpus().length + ' نواة، الحمل ' + load,
+    'الذاكرة: ' + gb(os.freemem()) + ' جيجا فاضية من ' + gb(os.totalmem()) + ' جيجا',
+    'القرص: ' + disk(),
+    'الوقت: ' + new Date().toISOString()
+  ].join('\n');
+}
+
+function reportHash(r) {
+  return require('crypto').createHash('sha1').update(r.replace(/^الوقت:.*$/m, '')).digest('hex');
+}
+
+async function sendReport(connected) {
+  const text = buildReport(connected);
+  try { fs.writeFileSync(path.join(DIR, 'agent-report.txt'), text); } catch (e) {}
+  console.log(text);
+  try { const j = await post('/api/agent/report', { report: text }); console.log('report sent: delivered=' + j.delivered); }
+  catch (e) { console.error('report failed: ' + e.message); }
+  try { fs.writeFileSync(path.join(DIR, '.agent-report-hash'), reportHash(text)); } catch (e) {}
+  return text;
+}
+
 function run(task) {
   const cmd = String(task.command || '');
   if (DANGER.test(cmd)) return { refused: true };
+  const bad = unsafe(cmd);
+  if (bad) return { jail: bad };
   const isWin = process.platform === 'win32';
   const shell = isWin ? 'cmd.exe' : '/bin/sh';
   const flag = isWin ? ['/c', cmd] : ['-c', cmd];
@@ -39,22 +90,34 @@ async function post(p, body) {
 }
 
 (async () => {
-  console.log('Agent up. dir=' + DIR);
+  try { process.title = 'Instinct Local Agent'; } catch (e) {}
+  console.log('Instinct Local Agent ' + VERSION + ' - مجلد العمل: ' + DIR);
+  let connected = false, lastHash = '';
+  try { lastHash = fs.readFileSync(path.join(DIR, '.agent-report-hash'), 'utf8').trim(); } catch (e) {}
   for (;;) {
     try {
       const { task } = await post('/api/agent/poll', {});
+      if (!connected) {
+        connected = true;
+        const h = reportHash(buildReport(true));
+        if (h !== lastHash) await sendReport(true);
+      }
       if (task) {
-        console.log('task ' + task.id + ': ' + task.command);
-        if (!inside('.')) throw new Error('jail');
-        const out = await run(task);
-        if (out.refused) {
-          await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الأمر ده محتاج موافقة من الشات قبل التنفيذ.', exit_code: 3 });
+        if (String(task.command).trim() === '@report') {
+          await sendReport(true);
+          await post('/api/agent/result', { id: task.id, stdout: 'تقرير الجهاز اتبعت في الشات.', stderr: '', exit_code: 0 });
         } else {
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout, stderr: out.stderr, exit_code: out.code });
+          console.log('task ' + task.id + ': ' + task.command);
+          if (!inside('.')) throw new Error('jail');
+          const out = await run(task);
+          if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4 });
+          else if (out.refused) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الأمر ده محتاج موافقة من الشات قبل التنفيذ.', exit_code: 3 });
+          else await post('/api/agent/result', { id: task.id, stdout: out.stdout, stderr: out.stderr, exit_code: out.code });
         }
       }
     } catch (e) {
-      console.error('agent loop', e.message);
+      console.error('agent loop ' + e.message);
+      connected = false;
     }
     await new Promise(r => setTimeout(r, 5000));
   }
