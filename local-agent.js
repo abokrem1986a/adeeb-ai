@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -360,6 +360,81 @@ async function getFile(id, name) {
   return { stdout: 'الملف اتكتب: ' + target, code: 0 };
 }
 
+const SELF = __filename;
+const PREV = path.join(__dirname, 'agent.prev.js');
+const MARK = path.join(__dirname, '.update-pending');
+
+async function sha256File(f) {
+  return new Promise((resolve, reject) => {
+    const h = require('crypto').createHash('sha256');
+    const st = fs.createReadStream(f);
+    st.on('data', d => h.update(d));
+    st.on('end', () => resolve(h.digest('hex')));
+    st.on('error', reject);
+  });
+}
+
+function restartSelf() {
+  try { const l = path.join(__dirname, 'agent.pid'); if (fs.existsSync(l) && String(fs.readFileSync(l, 'utf8')).trim() === String(process.pid)) fs.unlinkSync(l); } catch (e) {}
+  const child = require('child_process').spawn(process.execPath, [SELF].concat(process.argv.slice(2)), { cwd: process.cwd(), detached: true, stdio: 'ignore', env: process.env });
+  child.unref();
+  process.exit(0);
+}
+
+async function checkUpdate() {
+  try {
+    const r = await fetch(BASE + '/api/agent/version');
+    if (!r.ok) return;
+    const j = await r.json();
+    if (!j || !j.version || j.version === VERSION) return;
+    console.log('update available: ' + j.version + ' (running ' + VERSION + ')');
+    log('update available ' + j.version);
+    const d = await fetch(BASE + '/api/agent/download', { headers: { 'x-agent-token': TOKEN } });
+    if (!d.ok) { console.error('update download failed ' + d.status); return; }
+    const buf = Buffer.from(await d.arrayBuffer());
+    const tmp = path.join(__dirname, 'agent.new.js');
+    fs.writeFileSync(tmp, buf);
+    const got = await sha256File(tmp);
+    if (got !== String(j.sha256 || '')) {
+      console.error('update hash mismatch, keeping current version');
+      log('update hash mismatch got=' + got.slice(0, 12));
+      try { fs.unlinkSync(tmp); } catch (e) {}
+      return;
+    }
+    try { fs.copyFileSync(SELF, PREV); } catch (e) {}
+    fs.writeFileSync(MARK, String(Date.now()));
+    try { fs.unlinkSync(SELF); } catch (e) {}
+    fs.renameSync(tmp, SELF);
+    log('updated to ' + j.version + ', restarting');
+    console.log('updated to ' + j.version + ', restarting');
+    restartSelf();
+  } catch (e) {
+    log('update check failed: ' + e.message);
+  }
+}
+
+function rollbackWatch() {
+  let present = false;
+  try { present = fs.existsSync(MARK); } catch (e) {}
+  if (!present) return { confirm: function () {}, failed: function () {} };
+  const timer = setTimeout(function () {
+    try {
+      if (!fs.existsSync(MARK)) return;
+      if (fs.existsSync(PREV)) {
+        fs.copyFileSync(PREV, SELF);
+        try { fs.unlinkSync(MARK); } catch (e) {}
+        log('rollback: new version did not poll within 60s, restored previous');
+        console.error('rollback: restoring previous version');
+        restartSelf();
+      }
+    } catch (e) { log('rollback failed: ' + e.message); }
+  }, 60000);
+  return {
+    confirm: function () { try { fs.unlinkSync(MARK); } catch (e) {} clearTimeout(timer); },
+    failed: function () { clearTimeout(timer); }
+  };
+}
+
 async function post(p, body) {
   const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-agent-token': TOKEN }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(p + ' ' + r.status);
@@ -371,10 +446,14 @@ async function post(p, body) {
   console.log('Instinct Local Agent ' + VERSION + ' - workspace: ' + DIR);
   log('start pid=' + process.pid + ' dir=' + DIR);
   let connected = false, lastHash = '';
+  const watchdog = rollbackWatch();
+  setInterval(checkUpdate, 10 * 60 * 1000);
+  setTimeout(checkUpdate, 8000);
   try { lastHash = fs.readFileSync(path.join(DIR, '.agent-report-hash'), 'utf8').trim(); } catch (e) {}
   for (;;) {
     try {
       const { task } = await post('/api/agent/poll', {});
+      watchdog.confirm();
       if (!connected) {
         connected = true;
         try { process.title = 'Instinct Local Agent - متصل'; } catch (e) {}

@@ -128,6 +128,42 @@ module.exports = function registerAgent(app, deps) {
     }
     res.json({ ok: true, stored: true });
   });
+  app.post('/admin/agent-publish', async (req, res) => {
+    const want = process.env.ADMIN_TOKEN || '';
+    if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+    const b64 = String((req.body && req.body.content_base64) || '');
+    const version = String((req.body && req.body.version) || '').slice(0, 40);
+    const notes = String((req.body && req.body.notes) || '').slice(0, 400);
+    if (!b64 || !version) return res.status(400).json({ error: 'bad input' });
+    const buf = Buffer.from(b64, 'base64');
+    if (!buf.length || buf.length > 5 * 1024 * 1024) return res.status(400).json({ error: 'bad size' });
+    await ready;
+    await pool.query('CREATE TABLE IF NOT EXISTS agent_release (id SERIAL PRIMARY KEY, version TEXT NOT NULL, sha256 TEXT NOT NULL, bytes BYTEA NOT NULL, notes TEXT, created_at TIMESTAMPTZ DEFAULT now())');
+    const sha = crypto.createHash('sha256').update(buf).digest('hex');
+    const r = await pool.query('INSERT INTO agent_release(version,sha256,bytes,notes) VALUES($1,$2,$3,$4) RETURNING id', [version, sha, buf, notes]);
+    return res.json({ ok: true, id: r.rows[0].id, version, sha256: sha, size: buf.length });
+  });
+  app.get('/api/agent/version', async (req, res) => {
+    try {
+      await ready;
+      await pool.query('CREATE TABLE IF NOT EXISTS agent_release (id SERIAL PRIMARY KEY, version TEXT NOT NULL, sha256 TEXT NOT NULL, bytes BYTEA NOT NULL, notes TEXT, created_at TIMESTAMPTZ DEFAULT now())');
+      const r = await pool.query('SELECT version,sha256,notes,created_at FROM agent_release ORDER BY id DESC LIMIT 1');
+      if (!r.rows.length) return res.json({ version: null });
+      const row = r.rows[0];
+      return res.json({ version: row.version, sha256: row.sha256, notes: row.notes, url: '/api/agent/download', at: row.created_at });
+    } catch (e) { return res.status(500).json({ error: String(e.message || e).slice(0, 160) }); }
+  });
+  app.get('/api/agent/download', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    const r = await pool.query('SELECT bytes FROM agent_release ORDER BY id DESC LIMIT 1');
+    if (!r.rows.length) return res.status(404).json({ error: 'none' });
+    res.setHeader('content-type', 'application/javascript; charset=utf-8');
+    return res.send(Buffer.from(r.rows[0].bytes));
+  });
+  app.post('/api/agent/heartbeat', async (req, res) => {
+    const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
+    return res.json({ ok: true, version: String((req.body && req.body.version) || '') });
+  });
   app.post('/api/agent/report', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
     await ready;
