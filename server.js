@@ -2148,8 +2148,11 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         if (!code || code.length < 20) return send(userId, 'مش قادر أكتب السكربت دلوقتي. جرب تاني بصيغة أوضح.');
         const name = scriptFileName(scriptAsk);
         await agentBridge.acceptFile(userId, name, Buffer.from(code + '\n', 'utf8'));
-        await agentBridge.queue(userId, 'python ' + name, false);
-        return send(userId, 'كتبت السكربت وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + ' وشغلته دلوقتي.\nهبعتلك المخرَج الحقيقي أول ما يرجع من جهازك.');
+        const isGui = /(نافذة|واجهة|gui|window|tkinter|برنامج|تطبيق)/i.test(scriptAsk);
+        await agentBridge.queue(userId, (isGui ? '@gui ' : 'python ') + name, false);
+        return send(userId, isGui
+          ? 'كتبت البرنامج وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + ' وبفتحه في نافذة مستقلة دلوقتي.\nهقولك النتيجة أول ما ترجع من جهازك.'
+          : 'كتبت السكربت وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + ' وشغلته دلوقتي.\nهبعتلك المخرَج الحقيقي أول ما يرجع من جهازك.');
       } catch (e) {
         return send(userId, 'حصلت مشكلة في تجهيز السكربت: ' + String((e && e.message) || e).slice(0, 140));
       }

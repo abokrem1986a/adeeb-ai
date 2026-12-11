@@ -15,6 +15,7 @@ const DANGER = /\b(rm|rmdir|del|erase|format|mkfs|shutdown|reg\s+delete|pip\s+in
 
 if (!BASE || !TOKEN) { console.error('Missing --url or --token'); process.exit(1); }
 
+const TMPDIR_W = path.join(path.resolve(arg('dir', './work')), '.tmp');
 const LOGFILE = path.join(__dirname, 'agent-log.txt');
 let logBroken = false;
 function log(line) {
@@ -43,6 +44,11 @@ const LOCK = path.join(__dirname, 'agent.pid');
 })();
 
 try { fs.mkdirSync(DIR, { recursive: true }); } catch (e) { console.error('Cannot create workspace folder: ' + e.message); process.exit(1); }
+
+function childEnv() {
+  try { fs.mkdirSync(TMPDIR_W, { recursive: true }); } catch (e) {}
+  return Object.assign({}, process.env, { TMP: TMPDIR_W, TEMP: TMPDIR_W, TMPDIR: TMPDIR_W });
+}
 
 function unsafe(cmd) {
   const s = String(cmd || '');
@@ -133,7 +139,7 @@ function run(task) {
   const shell = isWin ? 'cmd.exe' : '/bin/sh';
   const flag = isWin ? ['/c', cmd] : ['-c', cmd];
   return new Promise(resolve => {
-    execFile(shell, flag, { cwd: DIR, timeout: 120000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(shell, flag, { cwd: DIR, env: childEnv(), timeout: 120000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') + (err && err.killed ? '\n(timeout)' : ''), code: err ? (err.code || 1) : 0 });
     });
   });
@@ -153,6 +159,37 @@ async function sendFile(rel) {
   if (buf.length > 45 * 1024 * 1024) return { stderr: 'الملف أكبر من حد تليجرام (45 ميجا)', code: 1 };
   const j = await post('/api/agent/file', { name: path.basename(full), content_base64: buf.toString('base64'), caption: 'من الجهاز: ' + path.basename(full) });
   return { stdout: j.delivered ? 'الملف اتبعت في الشات: ' + path.basename(full) : 'الملف اتخزن بس الإرسال فشل: ' + (j.error || j.reason || ''), code: j.delivered ? 0 : 1 };
+}
+
+function launchGui(rel) {
+  const bad = unsafe(rel);
+  if (bad) return Promise.resolve({ stderr: 'مرفوض: ' + bad, code: 4 });
+  if (!inside(rel)) return Promise.resolve({ stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 });
+  const full = path.resolve(DIR, rel);
+  if (!fs.existsSync(full)) return Promise.resolve({ stderr: 'مش لاقي الملف: ' + rel, code: 1 });
+  const logPath = path.join(DIR, '.gui.log');
+  const isWin = process.platform === 'win32';
+  const exe = isWin ? 'pythonw' : 'python3';
+  return new Promise(resolve => {
+    let child;
+    try {
+      const out = fs.openSync(logPath, 'a');
+      child = require('child_process').spawn(exe, [full], { cwd: DIR, env: childEnv(), detached: true, stdio: ['ignore', out, out] });
+    } catch (e) {
+      return resolve({ stderr: 'مش قادر أفتح البرنامج: ' + e.message, code: 1 });
+    }
+    child.on('error', e => resolve({ stderr: 'مش قادر أشغل ' + exe + ': ' + e.message + (isWin ? ' (ممكن بايثون مش متثبت أو pythonw مش في المسار)' : ''), code: 1 }));
+    child.unref();
+    const pid = child.pid;
+    setTimeout(() => {
+      let alive = true;
+      try { process.kill(pid, 0); } catch (e) { alive = false; }
+      if (alive) return resolve({ stdout: 'تم فتح البرنامج في نافذة مستقلة.\nالملف: ' + full + '\nالعملية شغالة (pid ' + pid + ')', code: 0 });
+      let tail = '';
+      try { tail = fs.readFileSync(logPath, 'utf8').slice(-900); } catch (e) {}
+      resolve({ stdout: '', stderr: 'البرنامج قفل فوراً من غير ما يفتح نافذة.\n' + (tail || '(مفيش تفاصيل)'), code: 1 });
+    }, 2500);
+  });
 }
 
 async function getFile(id, name) {
@@ -196,6 +233,9 @@ async function post(p, body) {
           const fid = sp > 0 ? rest.slice(0, sp) : rest;
           const nm = sp > 0 ? rest.slice(sp + 1) : '';
           const out = await getFile(fid, nm);
+          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+        } else if (tc.startsWith('@gui ')) {
+          const out = await launchGui(tc.slice(5).trim());
           await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
         } else if (tc === '@report') {
           await sendReport(true);
