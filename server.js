@@ -1995,6 +1995,34 @@ function codeFileFor(reply) {
   return { buf: Buffer.from(code + '\n', 'utf8'), name: name, note: note, prose: prose };
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
+  const cmd0 = String(rawText || '').trim();
+  if (channel === 'tg' && /^\/(agent|run|approve|stopagent)\b/i.test(cmd0)) {
+    try {
+      const mm = cmd0.match(/^\/(agent|run|approve|stopagent)\b\s*([\s\S]*)$/i);
+      const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
+      if (v === 'agent') {
+        const a = await agentBridge.online();
+        return send(userId, a ? 'الوكيل متصل: ' + a.machine + '\nآخر ظهور: ' + new Date(a.last_seen).toLocaleString('ar-EG') : 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل.');
+      }
+      if (v === 'run') {
+        if (!arg) return send(userId, 'اكتب الأمر بعد /run');
+        const need = /\b(rm|del|format|install|apt|npm i|pip install|shutdown)\b/i.test(arg);
+        const q = await agentBridge.queue(userId, arg, need);
+        if (q.error === 'offline') return send(userId, 'التنفيذ مش متاح دلوقتي: الوكيل مش متصل. مفيش أمر اتنفذ.');
+        return send(userId, need ? 'الأمر محتاج موافقتك قبل التنفيذ:\n' + arg + '\n\nللموافقة: /approve ' + q.id : 'اتحط في الطابور رقم ' + q.id + ' وبيتنفذ دلوقتي على جهازك.');
+      }
+      if (v === 'approve') {
+        const ok = await agentBridge.approve(arg);
+        return send(userId, ok ? 'اتوافق على الأمر رقم ' + ok.id + ' وبيتنفذ دلوقتي.' : 'مفيش أمر مستني موافقة بالرقم ده.');
+      }
+      if (v === 'stopagent') {
+        const n = await agentBridge.stopAll(userId);
+        return send(userId, n ? 'اتوقف ' + n + ' أمر.' : 'مفيش أوامر شغالة تتوقف.');
+      }
+    } catch (e) {
+      return send(userId, 'مشكلة في أوامر الوكيل: ' + String(e.message || e).slice(0, 120));
+    }
+  }
   const cmd = String(rawText || '').trim();
   if (channel === 'tg' && cmd.startsWith('/')) {
     try {
@@ -3662,6 +3690,7 @@ function apkRefuseCode(cid, reason) {
 
 const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
 const projects = require('./projects')(pool);
+const agentBridge = require('./agent')(app, { pool, tgSend });
 // Fixed, read-only public domain lookup commands. No model or command interpreter.
 const lookupNet = require('node:net');
 const lookupUrl = require('node:url');
