@@ -49,6 +49,7 @@ async function initDb() {
     ALTER TABLE wa_users ADD COLUMN IF NOT EXISTS model TEXT;
     CREATE TABLE IF NOT EXISTS tg_messages (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tg_msg_id BIGINT UNIQUE, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS user_memory (user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS tg_memory (chat_id TEXT PRIMARY KEY, facts TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS generated_images (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BYTEA NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS apk_keys (id TEXT PRIMARY KEY, data BYTEA NOT NULL, pass TEXT, created_at TIMESTAMPTZ DEFAULT now());
     ALTER TABLE tg_users ADD COLUMN IF NOT EXISTS apk_path TEXT;
@@ -280,17 +281,38 @@ function withMemory(sys, mem) {
   if (!mem) return sys;
   return sys + '\n\nحقائق ثابتة عن المستخدم من محادثات سابقة (استخدمها لما تكون مناسبة، من غير ما تكررها كل رد):\n' + mem;
 }
+async function memoryFactsPrompt(rows, cur, extra) {
+  const prompt = 'المحادثات دي بين المستخدم والمساعد:\n' +
+    rows.map(r => (r.role === 'user' ? 'المستخدم: ' : 'المساعد: ') + String(r.content).slice(0, 500)).join('\n') +
+    '\n\nالحقائق المعروفة عن المستخدم حالياً:\n' + (cur || '(لا شيء)') +
+    '\n\nحدّث قائمة الحقائق الثابتة عن المستخدم (اسمه، شغله، مدينته، اهتماماته، طلباته المتكررة). اكتب 12 نقطة كحد أقصى، كل نقطة في سطر يبدأ بـ "- "، بالعربية، من غير أي كلام إضافي.' + (extra || '');
+  return callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }]);
+}
 async function updateMemory(uid) {
   const rows = (await pool.query(
     'SELECT m.role,m.content FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.user_id=$1 ORDER BY m.id DESC LIMIT 40', [uid])).rows.reverse();
   if (!rows.length) return;
   const cur = await getMemory(uid);
-  const prompt = 'المحادثات دي بين المستخدم والمساعد:\n' +
-    rows.map(r => (r.role === 'user' ? 'المستخدم: ' : 'المساعد: ') + String(r.content).slice(0, 500)).join('\n') +
-    '\n\nالحقائق المعروفة عن المستخدم حالياً:\n' + (cur || '(لا شيء)') +
-    '\n\nحدّث قائمة الحقائق الثابتة عن المستخدم (اسمه، شغله، مدينته، اهتماماته، طلباته المتكررة). اكتب 12 نقطة كحد أقصى، كل نقطة في سطر يبدأ بـ "- "، بالعربية، من غير أي كلام إضافي.';
-  const out = await callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }]);
+  const out = await memoryFactsPrompt(rows, cur, '');
   await pool.query('INSERT INTO user_memory(user_id,facts,updated_at) VALUES($1,$2,now()) ON CONFLICT (user_id) DO UPDATE SET facts=$2, updated_at=now()', [uid, String(out).slice(0, 4000)]);
+}
+async function tgGetMemory(cid) {
+  try {
+    const r = await pool.query('SELECT facts FROM tg_memory WHERE chat_id=$1', [String(cid)]);
+    return (r.rows[0] && r.rows[0].facts) || '';
+  } catch (e) { console.log('tg memory get fail', String(e.message || e).slice(0, 90)); return ''; }
+}
+async function tgUpdateMemory(cid) {
+  try {
+    const rows = (await pool.query('SELECT role,content FROM (SELECT id,role,content FROM tg_messages WHERE chat_id=$1 ORDER BY id DESC LIMIT 40) t ORDER BY id', [String(cid)])).rows;
+    if (!rows.length) return;
+    const cur = await tgGetMemory(cid);
+    const extra = '\n\nركّز على الحقائق الدائمة: مشاريعه، أسماء الأدوات والأنظمة اللي بيستخدمها، والأسماء والتسميات اللي بيستخدمها، وإزاي بيحب الشغل يتعمل. حافظ على الحقائق القديمة اللي لسه صحيحة. ممنوع أي أسرار: كلمات مرور أو توكنات أو مفاتيح API أو أرقام بطاقات. ممنوع تلخيص الرسايل نفسها، حقائق بس.';
+    const out = String(await memoryFactsPrompt(rows, cur, extra) || '').trim();
+    if (!out || out.indexOf('- ') < 0) { console.log('tg memory skip empty', cid); return; }
+    await pool.query('INSERT INTO tg_memory(chat_id,facts,updated_at) VALUES($1,$2,now()) ON CONFLICT (chat_id) DO UPDATE SET facts=$2, updated_at=now()', [String(cid), out.slice(0, 4000)]);
+    console.log('tg memory update', cid, out.length);
+  } catch (e) { console.log('tg memory fail', String(e.message || e).slice(0, 90)); }
 }
 app.get('/api/memory', auth, wrap(async (req, res) => res.json({ facts: await getMemory(req.user.id) })));
 // ---------- ElevenLabs (primary voice: Laura, eleven_v4) ----------
@@ -1478,6 +1500,9 @@ app.get('/admin/cache', (req, res) => {
     try { out.search = (await pool.query("SELECT engine, query, jsonb_array_length(results) AS hits, created_at FROM search_cache ORDER BY created_at DESC LIMIT 10")).rows; } catch (e) { out.search = String(e.message || e).slice(0, 120); }
     try { out.pages = (await pool.query("SELECT url, length(text) AS chars, fetched_at FROM pages ORDER BY fetched_at DESC LIMIT 10")).rows; } catch (e) { out.pages = String(e.message || e).slice(0, 120); }
     try { out.reports = (await pool.query("SELECT topic, length(report) AS chars, created_at FROM report_cache ORDER BY created_at DESC LIMIT 10")).rows; } catch (e) { out.reports = String(e.message || e).slice(0, 120); }
+    const snap = statsSnap();
+    out.tavily_calls = snap.tavily;
+    out.gemini_calls = snap.gemini;
     res.json(out);
   })();
 });
@@ -1652,7 +1677,9 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       console.log('search tavily', uid, hits.length, 'hits');
     } catch (e) { console.error('search tavily fail', e.status || '', e.message); }
   }
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx;
+  let memBlock = '';
+  if (channel === 'tg') { const memNow = await tgGetMemory(uid); memBlock = memNow ? withMemory('', memNow) : ''; }
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock;
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
@@ -1672,6 +1699,11 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   if (modelNote) reply = modelNote + reply;
   await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
+  if (channel === 'tg') {
+    pool.query(`SELECT count(*)::int c FROM ${cfg.messages} WHERE ${cfg.idCol}=$1`, [uid])
+      .then(r => { if (r.rows[0] && r.rows[0].c % 4 === 0) return tgUpdateMemory(uid); })
+      .catch(e => console.log('tg mem count fail', String(e.message || e).slice(0, 60)));
+  }
   const wantVoice = voiceMatch || heard || !u.voice_off;
   await send(uid, reply);
   if (wantVoice && (sendVoice || sendAudio)) {
@@ -1894,7 +1926,8 @@ async function tgActionInner(cid, action) {
     const row = (await pool.query('SELECT name, agent, model, voice_off, last_image_id FROM tg_users WHERE chat_id=$1', [cid])).rows[0] || {};
     const cnt = (await pool.query('SELECT count(*)::int AS n FROM tg_messages WHERE chat_id=$1', [cid])).rows[0].n;
     const last = (await pool.query("SELECT content FROM tg_messages WHERE chat_id=$1 AND role='user' ORDER BY id DESC LIMIT 3", [cid])).rows.map(r => '• ' + String(r.content).slice(0, 60)).join('\n');
-    return tgSend(cid, '📌 اللي محفوظ عنك في البوت:\nالاسم: ' + (row.name || 'مش معروف') + '\nالمساعد: ' + (AGENTS[row.agent] ? AGENTS[row.agent].name : 'العام') + '\nالموديل: ' + (row.model ? modelLabel(row.model) : 'Gemini ' + MODEL) + '\nالرد الصوتي: ' + (row.voice_off ? 'مقفول' : 'مفتوح (مع كل رد)') + '\nرسايل المحادثة الحالية: ' + cnt + (row.last_image_id ? '\nفيه صورة محفوظة تقدر تعدلها' : '') + (last ? '\nآخر طلباتك:\n' + last : ''));
+    const tgFacts = await tgGetMemory(cid).catch(() => '');
+    return tgSend(cid, '📌 اللي محفوظ عنك في البوت:\nالاسم: ' + (row.name || 'مش معروف') + '\nالمساعد: ' + (AGENTS[row.agent] ? AGENTS[row.agent].name : 'العام') + '\nالموديل: ' + (row.model ? modelLabel(row.model) : 'Gemini ' + MODEL) + '\nالرد الصوتي: ' + (row.voice_off ? 'مقفول' : 'مفتوح (مع كل رد)') + '\nرسايل المحادثة الحالية: ' + cnt + (row.last_image_id ? '\nفيه صورة محفوظة تقدر تعدلها' : '') + (last ? '\nآخر طلباتك:\n' + last : '') + (tgFacts ? '\n\n📌 حقائق محفوظة عنك:\n' + tgFacts : ''));
   }
   if (action === 'voice') {
     const row = (await pool.query('INSERT INTO tg_users(chat_id) VALUES($1) ON CONFLICT (chat_id) DO UPDATE SET last_seen=now() RETURNING voice_off', [cid])).rows[0];
