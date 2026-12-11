@@ -1984,8 +1984,8 @@ function codeFileFor(reply) {
   const ext = { js: 'js', javascript: 'js', ts: 'ts', typescript: 'ts', python: 'py', py: 'py', html: 'html', css: 'css', json: 'json', bash: 'sh', sh: 'sh', shell: 'sh', sql: 'sql', java: 'java', kotlin: 'kt', php: 'php', c: 'c', cpp: 'cpp', go: 'go', rust: 'rs', yaml: 'yml', yml: 'yml', dart: 'dart', swift: 'swift' }[lang] || 'txt';
   const name = 'code-' + Date.now().toString(36) + '.' + ext;
   const prose = reply.replace(/```[a-zA-Z0-9+#-]*\n[\s\S]*?```/g, '').trim();
-  const note = (prose ? prose.slice(0, 500) + '\n\n' : '') + 'الكود كامل في الملف ده: ' + name + ' (' + lines + ' سطر).';
-  return { buf: Buffer.from(code + '\n', 'utf8'), name: name, note: note };
+  const note = 'الكود كامل في الملف ده: ' + name + ' (' + lines + ' سطر).';
+  return { buf: Buffer.from(code + '\n', 'utf8'), name: name, note: note, prose: prose };
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cfg = BOT_CHANNELS[channel];
@@ -2229,6 +2229,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   const cf = channel === 'tg' ? codeFileFor(reply) : null;
   if (cf) {
     try {
+      if (cf.prose) await send(uid, cf.prose);
       await tgSendDocument(uid, cf.buf, cf.name, cf.note.slice(0, 1000));
       console.log('code file sent', uid, cf.name, cf.buf.length, 'bytes');
       await send(uid, 'الكود كامل في الملف اللي فوق 👆');
