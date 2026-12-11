@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -456,6 +456,29 @@ function rollbackWatch() {
   };
 }
 
+function selfInfo() {
+  const out = [];
+  out.push('RUNNING FILE: ' + SELF);
+  out.push('VERSION IN MEMORY: ' + VERSION);
+  try {
+    const src = fs.readFileSync(SELF, 'utf8');
+    const m = src.match(/const VERSION = '([^']+)'/);
+    out.push('VERSION IN FILE: ' + (m ? m[1] : '?'));
+  } catch (e) { out.push('VERSION IN FILE: read failed ' + e.message); }
+  if (fs.existsSync(PREV)) {
+    try {
+      const m2 = fs.readFileSync(PREV, 'utf8').match(/const VERSION = '([^']+)'/);
+      out.push('agent.prev.js: exists, version ' + (m2 ? m2[1] : '?'));
+    } catch (e) { out.push('agent.prev.js: exists, unreadable'); }
+  } else out.push('agent.prev.js: none');
+  out.push('update-pending marker: ' + (fs.existsSync(MARK) ? 'present' : 'none'));
+  try {
+    const lines = fs.readFileSync(LOGFILE, 'utf8').trim().split('\n').filter(function (l) { return /update|rollback/.test(l); });
+    out.push('LAST UPDATE LOG: ' + (lines.length ? lines[lines.length - 1] : 'none'));
+  } catch (e) { out.push('LAST UPDATE LOG: log unreadable'); }
+  return out.join('\n');
+}
+
 async function post(p, body) {
   const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-agent-token': TOKEN }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(p + ' ' + r.status);
@@ -493,6 +516,10 @@ async function post(p, body) {
           const nm = sp > 0 ? rest.slice(sp + 1) : '';
           const out = await getFile(fid, nm);
           await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
+        } else if (tc === '@self') {
+          let txt = '';
+          try { txt = selfInfo(); } catch (e) { txt = 'SELF FAILED: ' + e.message; }
+          await post('/api/agent/result', { id: task.id, stdout: txt, stderr: '', exit_code: 0, hostname: os.hostname() });
         } else if (tc === '@diag-android') {
           let txt = '';
           try { txt = diagAndroid(); } catch (e) { txt = 'DIAG FAILED: ' + e.message; }
