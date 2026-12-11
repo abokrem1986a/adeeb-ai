@@ -1889,6 +1889,26 @@ app.post('/admin/say', (req, res) => {
     .then(() => res.json({ ok: true, ms: Date.now() - t0, sent: sent }))
     .catch(e => res.json({ ok: false, ms: Date.now() - t0, error: String((e && e.message) || e).slice(0, 200), sent: sent }));
 });
+app.get('/admin/agents', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  agentBridge.list().then(rows => res.json({ agents: rows })).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+});
+app.post('/admin/agent-delete', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const id = Number((req.body && req.body.id) || 0);
+  if (!id) return res.status(400).json({ error: 'bad input' });
+  agentBridge.remove(id).then(r => res.json({ ok: !!r, deleted: r || null })).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+});
+app.post('/admin/agent-create', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const machine = String((req.body && req.body.machine) || 'test').slice(0, 80);
+  const chatId = String((req.body && req.body.chatId) || '').trim() || null;
+  const tok = require('crypto').randomBytes(24).toString('hex');
+  agentBridge.register(machine, tok, chatId).then(a => res.json({ ok: true, agent: a, token: tok })).catch(e => res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) }));
+});
 app.post('/admin/agent-cancel', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);

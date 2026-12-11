@@ -73,6 +73,7 @@ function buildReport(connected) {
     'المعمارية: ' + process.arch,
     'نسخة الوكيل: ' + VERSION,
     'نسخة Node: ' + process.version,
+    'اسم الجهاز: ' + os.hostname(),
     'مجلد العمل: ' + DIR,
     'الاتصال: ' + (connected ? 'متصل بالبوت' : 'غير متصل'),
     'المعالجات: ' + os.cpus().length + ' نواة، الحمل ' + load,
@@ -98,6 +99,7 @@ function consoleReport(connected) {
     'Arch: ' + process.arch,
     'Agent version: ' + VERSION,
     'Node version: ' + process.version,
+    'Hostname: ' + os.hostname(),
     'Workspace: ' + DIR,
     'Connection: ' + (connected ? 'connected' : 'disconnected'),
     'CPU: ' + os.cpus().length + ' cores, load ' + load,
@@ -187,24 +189,24 @@ async function post(p, body) {
         const tc = String(task.command).trim();
         if (tc.startsWith('@sendfile ')) {
           const out = await sendFile(tc.slice(10).trim());
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code });
+          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
         } else if (tc.startsWith('@putfile ')) {
           const rest = tc.slice(9).trim();
           const sp = rest.indexOf(' ');
           const fid = sp > 0 ? rest.slice(0, sp) : rest;
           const nm = sp > 0 ? rest.slice(sp + 1) : '';
           const out = await getFile(fid, nm);
-          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code });
+          await post('/api/agent/result', { id: task.id, stdout: out.stdout || '', stderr: out.stderr || '', exit_code: out.code, hostname: os.hostname() });
         } else if (tc === '@report') {
           await sendReport(true);
-          await post('/api/agent/result', { id: task.id, stdout: 'تقرير الجهاز اتبعت في الشات.', stderr: '', exit_code: 0 });
+          await post('/api/agent/result', { id: task.id, stdout: 'تقرير الجهاز اتبعت في الشات.', stderr: '', exit_code: 0, hostname: os.hostname() });
         } else {
           console.log('task ' + task.id + ': ' + String(task.command).replace(/[^\x20-\x7E]/g, '?'));
           if (!inside('.')) throw new Error('jail');
           const out = await run(task);
-          if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4 });
-          else if (out.refused) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الأمر ده محتاج موافقة من الشات قبل التنفيذ.', exit_code: 3 });
-          else await post('/api/agent/result', { id: task.id, stdout: out.stdout, stderr: out.stderr, exit_code: out.code });
+          if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4, hostname: os.hostname() });
+          else if (out.refused) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الأمر ده محتاج موافقة من الشات قبل التنفيذ.', exit_code: 3, hostname: os.hostname() });
+          else await post('/api/agent/result', { id: task.id, stdout: out.stdout, stderr: out.stderr, exit_code: out.code, hostname: os.hostname() });
         }
       }
     } catch (e) {

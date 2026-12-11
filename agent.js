@@ -36,11 +36,28 @@ module.exports = function registerAgent(app, deps) {
   async function register(machine, token, chatId) {
     await ready;
     const r = await pool.query('INSERT INTO agents(machine,token_hash,owner_chat) VALUES($1,$2,$3) ON CONFLICT(token_hash) DO UPDATE SET machine=$1, owner_chat=COALESCE($3, agents.owner_chat) RETURNING id,machine', [String(machine).slice(0,80), hash(token), chatId ? String(chatId) : null]);
+    if (chatId) await pool.query('UPDATE agents SET owner_chat=NULL WHERE owner_chat=$1 AND id<>$2', [String(chatId), r.rows[0].id]);
     return r.rows[0];
   }
-  async function online() {
+  async function online(chatId) {
     await ready;
+    if (chatId) {
+      const b = await pool.query("SELECT id,machine,last_seen FROM agents WHERE owner_chat=$1 AND last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1", [String(chatId)]);
+      if (b.rows[0]) return b.rows[0];
+      const bound = await pool.query('SELECT id,machine,last_seen FROM agents WHERE owner_chat=$1 ORDER BY last_seen DESC NULLS LAST LIMIT 1', [String(chatId)]);
+      if (bound.rows[0]) return bound.rows[0];
+    }
     const r = await pool.query("SELECT id,machine,last_seen FROM agents WHERE last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1");
+    return r.rows[0] || null;
+  }
+  async function list() {
+    await ready;
+    const r = await pool.query("SELECT id,machine,owner_chat,last_seen,(last_seen > now() - interval '45 seconds') AS connected FROM agents ORDER BY id");
+    return r.rows;
+  }
+  async function remove(id) {
+    await ready;
+    const r = await pool.query('DELETE FROM agents WHERE id=$1 RETURNING id,machine', [Number(id)]);
     return r.rows[0] || null;
   }
   async function ownerChat(agentId) {
@@ -60,7 +77,7 @@ module.exports = function registerAgent(app, deps) {
       const r = await pool.query('SELECT id,machine FROM agents WHERE id=$1', [Number(agentId)]);
       a = r.rows[0] || null;
     } else {
-      a = await online();
+      a = await online(chatId);
     }
     if (!a) return { error: 'offline' };
     const st = needApproval ? 'awaiting_approval' : 'queued';
@@ -96,11 +113,11 @@ module.exports = function registerAgent(app, deps) {
   });
   app.post('/api/agent/result', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
-    const { id, stdout, stderr, exit_code } = req.body || {};
+    const { id, stdout, stderr, exit_code, hostname } = req.body || {};
     const r = await pool.query("UPDATE agent_tasks SET status='done', stdout=$2, stderr=$3, exit_code=$4, finished_at=now() WHERE id=$1 AND agent_id=$5 RETURNING chat_id,command", [Number(id), String(stdout || '').slice(0, 8000), String(stderr || '').slice(0, 8000), Number(exit_code || 0), a.id]);
     if (!r.rows.length) return res.json({ ok: false });
     const t = r.rows[0];
-    const body = 'الأمر: ' + t.command + '\nالنتيجة: ' + (Number(exit_code) === 0 ? 'نجح' : 'فشل (' + exit_code + ')') + '\n\n' + (String(stdout || '').slice(0, 1500) || '(مفيش مخرج)') + (String(stderr || '').trim() ? '\n\nأخطاء:\n' + String(stderr).slice(0, 800) : '');
+    const body = 'الأمر: ' + t.command + '\nالجهاز: ' + String(hostname || a.machine || 'غير معروف').slice(0, 60) + '\nالنتيجة: ' + (Number(exit_code) === 0 ? 'نجح' : 'فشل (' + exit_code + ')') + '\n\n' + (String(stdout || '').slice(0, 1500) || '(مفيش مخرج)') + (String(stderr || '').trim() ? '\n\nأخطاء:\n' + String(stderr).slice(0, 800) : '');
     try {
       await pool.query("INSERT INTO tg_messages(chat_id,role,content) VALUES($1,'assistant',$2)", [String(t.chat_id), body]);
     } catch (e) { console.error('agent result store', e.message); }
@@ -178,7 +195,7 @@ module.exports = function registerAgent(app, deps) {
       const r = await pool.query('SELECT id,machine FROM agents WHERE id=$1', [Number(agentId)]);
       a = r.rows[0] || null;
     } else {
-      a = await online();
+      a = await online(chatId);
     }
     if (!a) return { error: 'offline' };
     const ins = await pool.query("INSERT INTO agent_files(agent_id,direction,name,bytes) VALUES($1,'in',$2,$3) RETURNING id", [a.id, String(name || 'file.bin').slice(0, 120), buf]);
@@ -193,5 +210,5 @@ module.exports = function registerAgent(app, deps) {
     res.json({ name: r.rows[0].name, content_base64: Buffer.from(r.rows[0].bytes).toString('base64') });
   });
 
-  return { ready, register, online, queue, approve, stopAll, pending, ownerChat, acceptFile, cancel };
+  return { ready, register, online, queue, approve, stopAll, pending, ownerChat, acceptFile, cancel, list, remove };
 };
