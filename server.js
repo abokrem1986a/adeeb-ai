@@ -1036,6 +1036,39 @@ async function researchPlan(topic) {
     return { queries: [...new Set(queries)].slice(0, 10), sections: sections.slice(0, 6) };
   } catch (e) { console.error('research plan fail', e.status || '', e.message); return fallback; }
 }
+// ---------- external verification gates ----------
+const VERIFY_URL_RE = /(captcha|verify|verification|challenge|consent|login|signin|sign-in|auth|2fa|otp|blocked|access-denied|turnstile|hcaptcha|recaptcha|robot)/i;
+const VERIFY_TEXT_RE = /(verify you are human|confirm you are human|checking your browser|just a moment|attention required|captcha|two-factor|enter the (verification )?code|sign in to continue|log in to continue|access denied|unusual traffic|complete the verification|تحقق من|رمز التحقق|كود التحقق|سجل الدخول|تسجيل الدخول|دخول مطلوب|تم حظر|التحقق الأمني)/i;
+function verifyKind(url, text) {
+  const t = String(text || '');
+  if (/(captcha|turnstile|hcaptcha|recaptcha|verify you are human|confirm you are human|checking your browser|just a moment|robot)/i.test(t)) return 'human';
+  if (/(two-factor|2fa|otp|enter the (verification )?code|رمز التحقق|كود التحقق)/i.test(t)) return 'code';
+  if (/(sign in|log in|login|سجل الدخول|تسجيل الدخول|دخول مطلوب)/i.test(t)) return 'login';
+  if (/(upload|passport|id card|student id|بطاقة|مستند|صورة البطاقة|جواز)/i.test(t)) return 'document';
+  if (VERIFY_URL_RE.test(String(url || ''))) return 'human';
+  return '';
+}
+function verifyGate(url, text) {
+  const t = String(text || '').slice(0, 6000);
+  if (!t) return null;
+  const byText = VERIFY_TEXT_RE.test(t);
+  const byUrl = VERIFY_URL_RE.test(String(url || '')) && t.length < 4000;
+  if (!byText && !byUrl) return null;
+  const kind = verifyKind(url, t) || 'human';
+  const asks = {
+    human: 'الصفحة طالبة تحقق بشري (captcha أو فحص متصفح). افتح اللينك ده بنفسك وعدّي التحقق',
+    code: 'الصفحة طالبة كود تحقق (OTP أو 2FA) على تليفونك أو إيميلك',
+    login: 'الصفحة طالبة تسجيل دخول بحسابك',
+    document: 'الصفحة طالبة مستند أو إثبات (بطاقة/جواز/إثبات طالب)'
+  };
+  return { kind: kind, ask: asks[kind], url: String(url || '') };
+}
+async function jobVerifyAwaiting(chatId) {
+  try {
+    const r = await pool.query("SELECT * FROM research_jobs WHERE chat_id=$1 AND status='awaiting_verification' AND updated_at > now() - interval '2 days' ORDER BY created_at DESC LIMIT 1", [String(chatId)]);
+    return r.rows[0] || null;
+  } catch (e) { return null; }
+}
 async function researchCollect(topic, queries, note) {
   const seen = new Map();
   const trace = [];
@@ -1076,6 +1109,8 @@ async function researchCollect(topic, queries, note) {
     if (!text) { try { text = await readUrlText(s.url, 3000); s.opened = true; } catch (e) { s.errKind = e.kind || 'other'; s.status = e.status || 0; s.at = e.at || ''; s.err = String(e.message || e).slice(0, 60); console.error('research read', s.errKind, s.status, s.url, e.message); } }
     else { s.opened = true; }
     if (!text) { s.ms = Date.now() - t0; continue; }
+    const gate = verifyGate(s.url, text);
+    if (gate) { s.errKind = 'verify'; s.err = 'External Verification: ' + gate.kind; s.ms = Date.now() - t0; console.log('verify gate skip', gate.kind, s.url); continue; }
     s.chars = String(text).length; s.ms = Date.now() - t0;
     corpus += '\n[' + s.n + '] ' + s.title + ' — ' + s.url + '\n' + String(text).replace(/\s+/g, ' ').slice(0, 3000) + '\n';
     if (corpus.length > 26000) break;
@@ -1519,7 +1554,7 @@ function looksMultiStep(text) {
   return cues >= 2;
 }
 async function planWrite(goal) {
-  const sys = 'أنت مخطط مهام. ترجع JSON بس، من غير أي كلام حواليه.';
+  const sys = 'أنت مخطط مهام. ترجع JSON بس، من غير أي كلام حواليه. ممنوع أي خطوة لتجاوز تحقق أو انتحال أهلية أو مخالفة شروط المزوّد: لو الهدف محتاج تحقق، الخطوة تقول إنها محتاجة تدخل بشري من صاحب الحساب.';
   const prompt = 'الهدف: ' + goal + '\n\n' +
     'اكتب خطة من 2 لـ 6 خطوات تنفذ الهدف. كل خطوة: title قصير، kind إما "read" (قراءة أو حساب أو تحليل، من غير أي أثر خارجي) أو "external" (أي حاجة بتطلع برة: إرسال رسالة أو إيميل أو نشر أو دفع أو حجز أو ديبلوي أو تغيير إعدادات حساب)، action (وصف الفعل بالظبط)، target (الهدف بالظبط: الشخص أو الحساب أو المكان)، message (لو الخطوة إرسال: نص الرسالة اللي هتتبعت).\n' +
     'الشكل المطلوب بالحرف: {"steps":[{"title":"...","kind":"read","action":"...","target":"..."}]}';
@@ -1573,6 +1608,19 @@ async function planStepExec(j, st, plan) {
     console.log('plan external sent', j.id, st.n, to, body.length);
     return 'اتبعت إلى ' + to + ' (' + body.length + ' حرف)';
   }
+  const urlm = (String(st.target || '') + ' ' + String(st.action || '')).match(/https?:\/\/[^\s)\]]+/);
+  if (urlm) {
+    const u = urlm[0];
+    let txt = '';
+    try { txt = await readUrlText(u, 4000); }
+    catch (e) { console.log('plan read fail', j.id, u, e.kind || '', e.message); throw new Error('الصفحة مش متاحة: ' + String(e.message || e).slice(0, 80)); }
+    const gate = verifyGate(u, txt);
+    if (gate) {
+      if (j.attempts && j.attempts._verifyRetry) { console.log('verify still required', j.id, st.n, gate.kind, u); return 'الصفحة لسه طالبة تحقق خارجي (' + gate.kind + ')، سيبتها وكمّلت الخطوات المستقلة: ' + u; }
+      const err = new Error('External Verification: ' + gate.kind); err.verify = gate; throw err;
+    }
+    return 'الصفحة اتقرأت (' + String(txt).length + ' حرف): ' + String(txt).replace(/\s+/g, ' ').slice(0, 800);
+  }
   const prompt = 'الهدف الكامل: ' + j.query + '\n\n' + (done ? 'اللي خلص قبل كده:\n' + done + '\n\n' : '') +
     'الخطوة الحالية (' + st.n + '): ' + st.action + '\nنفذها واكتب النتيجة باختصار مفيد بالعربي، من غير مقدمات.';
   const out = await callGemini('أنت منفذ مهام دقيق. تكتب بالعربي. ممنوع تدّعي إنك عملت حاجة خارجية.', [{ role: 'user', content: prompt }], null, false);
@@ -1614,6 +1662,16 @@ async function planRun(id, opts) {
       st.status = 'ok'; st.ms = Date.now() - t0; st.err = '';
       j.log.push({ step: 'p' + st.n, ok: true, ms: st.ms, at: new Date().toISOString() });
     } catch (e) {
+      if (e && e.verify) {
+        st.status = 'awaiting_verify';
+        j.status = 'awaiting_verification';
+        const askLine = '🔐 وقفت عند خطوة محتاجة تحقق خارجي (' + st.n + ' من ' + plan.length + ')\n' + (e.verify.ask || 'تحقق خارجي') + '\nاللينك: ' + e.verify.url + '\nنوع التحقق: ' + e.verify.kind + '\nخلصه بنفسك ورد «خلصت التحقق» عشان أكمل من نفس الخطوة، أو «الغي» عشان أوقف المهمة.';
+        att._verify = { n: st.n, url: e.verify.url, kind: e.verify.kind, ask: e.verify.ask, text: askLine };
+        j.plan = plan; j.attempts = att; await jobSavePlan(j);
+        await tgSend(j.chat_id, askLine);
+        console.log('plan verify pause', j.id, st.n, e.verify.kind, e.verify.url);
+        return j;
+      }
       st.status = 'error'; st.err = String((e && e.message) || e).slice(0, 140); st.ms = Date.now() - t0;
       j.log.push({ step: 'p' + st.n, err: st.err, at: new Date().toISOString() });
     }
@@ -1645,8 +1703,9 @@ async function handleApproval(chatId, text) {
   const t = String(text || '').trim();
   const yes = /^(\/موافق|موافق|اوافق|أوافق|approve)$/i.test(t);
   const no = /^(\/الغي|الغي|ألغي|الغاء|cancel)$/i.test(t);
-  if (!yes && !no) return false;
-  const j = await jobAwaiting(chatId);
+  const vdone = /^(خلصت التحقق|تم التحقق|عملت التحقق|خلصت|تم|verify done|\/verify)$/i.test(t);
+  if (!yes && !no && !vdone) return false;
+  const j = (await jobAwaiting(chatId)) || (vdone ? await jobVerifyAwaiting(chatId) : null);
   if (!j) return false;
   const plan = Array.isArray(j.plan) ? j.plan : [];
   if (no) {
@@ -1656,13 +1715,15 @@ async function handleApproval(chatId, text) {
     console.log('plan canceled', j.id);
     return true;
   }
-  const st = plan.find(s => s.status === 'awaiting');
-  if (st) st.status = 'approved';
+  const st = plan.find(s => s.status === 'awaiting' || s.status === 'awaiting_verify');
+  const wasVerify = Boolean(st && st.status === 'awaiting_verify');
+  if (st) st.status = wasVerify ? 'pending' : 'approved';
   j.status = 'running';
   j.plan = plan;
-  j.attempts = Object.assign({}, j.attempts || {}, { _resume: 1 });
+  j.attempts = Object.assign({}, j.attempts || {}, { _resume: 1, _verifyRetry: wasVerify ? 1 : (j.attempts && j.attempts._verifyRetry) || 0 });
+  if (wasVerify) delete j.attempts._verify;
   await jobSavePlan(j);
-  await tgSend(chatId, '👍 تمام، كملت من الخطوة ' + (st ? st.n : '') + '.');
+  await tgSend(chatId, (wasVerify ? '👍 تمام، هرجع لنفس الخطوة ' : '👍 تمام، كملت من الخطوة ') + (st ? st.n : '') + '.');
   console.log('plan approved', j.id, st ? st.n : 0);
   planRun(j.id, { resume: true }).catch(e => console.error('plan resume fail', j.id, e.message));
   return true;
