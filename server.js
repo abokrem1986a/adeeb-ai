@@ -1102,19 +1102,21 @@ async function reviewRun(kind, body, sources) {
     'المخرج المطلوب مراجعته:\n' + String(body).slice(0, 6000) + '\n\n' +
     'راجع المخرج وقارنه بالمصادر. طلّع JSON بالشكل ده بالحرف:\n' +
     '{"confidence":"high|medium|low","summary":"سطر واحد","proven":[{"claim":"...","source":"[رقم] لينك"}],"unproven":[{"claim":"...","why":"...","report_value":"...","source_value":"...","report_source":"[رقم]","source_source":"[رقم]"}],"contradictions":[{"report_value":"...","report_source":"[رقم]","source_value":"...","source_source":"[رقم]"}]}\n' +
-    'قواعد: (1) أي رقم أو إصدار أو سعر أو تاريخ في المخرج لازم يطابق حرفيًا نفس الرقم في مصدر مرفق، وإلا فهو unproven. (2) لو رقم في المخرج يخالف رقم في مصدر: حطه في contradictions واكتب القيمتين ورقم كل مصدر. (3) لو مفيش مصادر: أي claim محتاج مصدر خارجي يتحط unproven بسبب «مفيش مصدر مرفق»، والثقة متبقاش high. (4) ممنوع تزويد أي معلومة مش في المخرج. (5) proven لازم يكون فيه رقم مصدر أو لينك.';
+    'قواعد: (1) أي رقم أو إصدار أو سعر أو تاريخ في المخرج لازم يطابق حرفيًا نفس الرقم في مصدر مرفق، وإلا فهو unproven. (2) لو رقم في المخرج يخالف رقم في مصدر: حطه في contradictions واكتب القيمتين ورقم كل مصدر. (3) لو مفيش مصادر: أي claim محتاج مصدر خارجي يتحط unproven بسبب «مفيش مصدر مرفق»، والثقة متبقاش high. (4) ممنوع تزويد أي معلومة مش في المخرج. (5) proven لازم يكون فيه رقم مصدر أو لينك. (6) قارن المخرج بنفسه كمان: لو نفس الحقيقة اتقالت بقيمتين مختلفتين في مكانين (نفس الإصدار أو السعر أو العدد بقيمتين)، حطها في internal بالشكل {"fact":"...","value_a":"...","where_a":"نص الجملة زي ما هي","value_b":"...","where_b":"نص الجملة زي ما هي"}، واعتبر القيمتين غير مثبتين لحد ما المصادر تحسم، والثقة متبقاش high.';
   let obj = null;
   for (let i = 0; i < 2 && !obj; i++) {
     let txt = '';
     try { txt = await withTimeout(callGemini(sys, [{ role: 'user', content: prompt }], null, false), 60000, 'review'); } catch (e) { txt = ''; }
     obj = reviewParse(txt);
   }
-  if (!obj) return { status: 'unavailable', confidence: '', summary: '', proven: [], unproven: [], contradictions: [] };
+  if (!obj) return { status: 'unavailable', confidence: '', summary: '', proven: [], unproven: [], contradictions: [], internal: [] };
   const conf = String(obj.confidence || '').toLowerCase();
   const unp = (Array.isArray(obj.unproven) ? obj.unproven : []).slice(0, 8).map(x => ({ claim: String(x.claim || '').slice(0, 220), why: String(x.why || '').slice(0, 200), rv: String(x.report_value || '').slice(0, 120), sv: String(x.source_value || '').slice(0, 120), rs: String(x.report_source || '').slice(0, 60), ss: String(x.source_source || '').slice(0, 60) }));
+  const intl = (Array.isArray(obj.internal) ? obj.internal : []).slice(0, 6).map(x => ({ fact: String(x.fact || '').slice(0, 140), a: String(x.value_a || '').slice(0, 120), wa: String(x.where_a || '').slice(0, 220), b: String(x.value_b || '').slice(0, 120), wb: String(x.where_b || '').slice(0, 220) }));
   const con = (Array.isArray(obj.contradictions) ? obj.contradictions : []).slice(0, 6).map(x => ({ rv: String(x.report_value || '').slice(0, 120), rs: String(x.report_source || '').slice(0, 60), sv: String(x.source_value || '').slice(0, 120), ss: String(x.source_source || '').slice(0, 60) }));
   return {
-    status: (unp.length || con.length) ? 'issues' : 'clean',
+    status: (unp.length || con.length || intl.length) ? 'issues' : 'clean',
+    internal: intl,
     confidence: conf === 'high' ? 'عالية' : conf === 'low' ? 'منخفضة' : conf === 'medium' ? 'متوسطة' : 'غير محددة',
     summary: String(obj.summary || '').slice(0, 300),
     proven: (Array.isArray(obj.proven) ? obj.proven : []).slice(0, 6).map(x => ({ claim: String(x.claim || '').slice(0, 220), source: String(x.source || '').slice(0, 160) })),
@@ -1125,6 +1127,11 @@ async function reviewRun(kind, body, sources) {
 function reviewSection(r) {
   if (!r || r.status === 'unavailable') return '━━━━━━━━━━\n🔍 مراجعة الجودة\nالمراجعة ما اشتغلتش المرة دي (الموديل مردّش)، فالمخرج فوق من غير مراجعة. الثقة: غير محددة.';
   const lines = ['━━━━━━━━━━', '🔍 مراجعة الجودة', 'الثقة: ' + r.confidence + (r.summary ? ' — ' + r.summary : '')];
+  const intl = Array.isArray(r.internal) ? r.internal : [];
+  if (intl.length) {
+    lines.push('⚠️ تعارض داخلي في التقرير نفسه:');
+    for (const x of intl) lines.push('• ' + x.fact + ': «' + x.a + '» في: ' + (x.wa || '—') + ' — و«' + x.b + '» في: ' + (x.wb || '—') + ' — الاتنين غير مثبتين لحد ما المصادر تحسم');
+  }
   if (r.contradictions.length) {
     lines.push('⚠️ تعارض مع المصادر:');
     for (const c of r.contradictions) lines.push('• المخرج بيقول «' + c.rv + '» ' + (c.rs ? '(' + c.rs + ') ' : '') + 'والمصدر بيقول «' + c.sv + '» ' + (c.ss ? '(' + c.ss + ') ' : '') + '— غير مثبت');
@@ -1137,7 +1144,7 @@ function reviewSection(r) {
     lines.push('✅ مثبت من المصادر:');
     for (const p of r.proven) lines.push('• ' + p.claim + ' — ' + p.source);
   }
-  if (!r.proven.length && !r.unproven.length && !r.contradictions.length) lines.push('مفيش تعارض ولا claim من غير مصدر في المخرج ده.');
+  if (!r.proven.length && !r.unproven.length && !r.contradictions.length && !intl.length) lines.push('مفيش تعارض ولا claim من غير مصدر في المخرج ده.');
   return lines.join('\n');
 }
 function reviewBodyWithSection(body, r) {
@@ -1615,6 +1622,8 @@ async function planRun(id, opts) {
     planOut = reviewBodyWithSection(planOut, rv);
     console.log('review plan', j.id, rv.status, rv.confidence, (rv.unproven || []).length);
   } catch (e) { console.error('review plan fail', j.id, e.message); }
+  j.attempts = Object.assign({}, j.attempts || {}, { _out: planOut });
+  await jobSavePlan(j);
   await tgSend(j.chat_id, planOut);
   console.log('plan done', j.id, j.status);
   return j;
