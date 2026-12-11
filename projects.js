@@ -5,7 +5,7 @@ module.exports = function registerProjects(pool) {
     CREATE TABLE IF NOT EXISTS projects (
       id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'active', created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now(),
-      UNIQUE(chat_id, name));
+      UNIQUE(name));
     CREATE TABLE IF NOT EXISTS project_files (
       project_id INT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       path TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ DEFAULT now(),
@@ -18,17 +18,17 @@ module.exports = function registerProjects(pool) {
 
   async function create(chatId, name) {
     await ready;
-    const r = await pool.query('INSERT INTO projects(chat_id,name) VALUES($1,$2) ON CONFLICT(chat_id,name) DO UPDATE SET updated_at=now() RETURNING id,name', [String(chatId), String(name).slice(0, 80)]);
+    const r = await pool.query('INSERT INTO projects(chat_id,name) VALUES($1,$2) ON CONFLICT(name) DO UPDATE SET updated_at=now() RETURNING id,name', [String(chatId), String(name).slice(0, 80)]);
     return r.rows[0];
   }
   async function active(chatId) {
     await ready;
-    const r = await pool.query('SELECT id,name,status FROM projects WHERE chat_id=$1 ORDER BY updated_at DESC LIMIT 1', [String(chatId)]);
+    const r = await pool.query('SELECT id,name,status FROM projects ORDER BY updated_at DESC LIMIT 1');
     return r.rows[0] || null;
   }
   async function byName(chatId, name) {
     await ready;
-    const r = await pool.query('SELECT id,name,status FROM projects WHERE chat_id=$1 AND name=$2 LIMIT 1', [String(chatId), String(name)]);
+    const r = await pool.query('SELECT id,name,status FROM projects WHERE name=$1 LIMIT 1', [String(name)]);
     return r.rows[0] || null;
   }
   async function touch(id) { await pool.query('UPDATE projects SET updated_at=now() WHERE id=$1', [id]); }
