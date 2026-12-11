@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.9.3';
+const VERSION = '1.9.4';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -162,31 +162,47 @@ async function sendReport(connected) {
   return text;
 }
 
-// ===================== Computer Use (CU) — vision + real input =====================
+// ===================== Computer Use (CU) — native Node, no PowerShell =====================
 const CU_DIR = path.join(DIR, '.cu');
-const CU_PS1 = path.join(CU_DIR, 'cu.ps1');
-const CU_PS = "param([string]$Op='shot',[int]$X=0,[int]$Y=0,[int]$X2=0,[int]$Y2=0,[string]$Text='',[string]$Key='',[int]$Amount=3,[string]$Target='',[string]$Out='')\n$ErrorActionPreference = 'Stop'\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\nAdd-Type -Namespace CU -Name N -MemberDefinition @'\n[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();\n[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);\n[DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, System.UIntPtr e);\n[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(System.IntPtr h);\n[DllImport(\"user32.dll\")] public static extern bool ShowWindow(System.IntPtr h, int c);\n[DllImport(\"user32.dll\")] public static extern System.IntPtr GetForegroundWindow();\n'@\n[CU.N]::SetProcessDPIAware() | Out-Null\n\nfunction DoShot($outPath) {\n  if (Get-Process LogonUI -ErrorAction SilentlyContinue) { return 'LOCKED' }\n  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n  $bmp = New-Object System.Drawing.Bitmap $vs.Width, $vs.Height\n  $g = [System.Drawing.Graphics]::FromImage($bmp)\n  $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size)\n  $maxW = 1440\n  $iw = [Math]::Min($maxW, $vs.Width)\n  $ih = [int][Math]::Round($vs.Height * $iw / $vs.Width)\n  $sm = New-Object System.Drawing.Bitmap $iw, $ih\n  $g2 = [System.Drawing.Graphics]::FromImage($sm)\n  $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic\n  $g2.DrawImage($bmp, 0, 0, $iw, $ih)\n  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }\n  $ep = New-Object System.Drawing.Imaging.EncoderParameters 1\n  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72\n  $sm.Save($outPath, $codec, $ep)\n  $g.Dispose(); $g2.Dispose(); $bmp.Dispose(); $sm.Dispose()\n  $fg = [CU.N]::GetForegroundWindow()\n  $sb = New-Object System.Text.StringBuilder 512\n  $null = [void][CU.N]::GetForegroundWindow()\n  $title = ''\n  try {\n    $p = Get-Process | Where-Object { $_.MainWindowHandle -eq $fg } | Select-Object -First 1\n    if ($p) { $title = $p.ProcessName + ' :: ' + $p.MainWindowTitle }\n  } catch {}\n  return \"$($vs.Left),$($vs.Top)|$($vs.Width)x$($vs.Height)|$($iw)x$($ih)|$title\"\n}\n\nswitch ($Op) {\n  'shot' { DoShot $Out }\n  'move' { [CU.N]::SetCursorPos($X, $Y) | Out-Null; \"OK\" }\n  'click' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'dclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    1..2 | ForEach-Object {\n      [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 35\n      [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n      Start-Sleep -Milliseconds 80\n    }\n    \"OK\"\n  }\n  'rclick' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 60\n    [CU.N]::mouse_event(0x0008, 0, 0, 0, [System.UIntPtr]::Zero)\n    Start-Sleep -Milliseconds 40\n    [CU.N]::mouse_event(0x0010, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'drag' {\n    [CU.N]::SetCursorPos($X, $Y) | Out-Null\n    Start-Sleep -Milliseconds 80\n    [CU.N]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)\n    $steps = 14\n    for ($i = 1; $i -le $steps; $i++) {\n      $nx = [int]($X + ($X2 - $X) * $i / $steps)\n      $ny = [int]($Y + ($Y2 - $Y) * $i / $steps)\n      [CU.N]::SetCursorPos($nx, $ny) | Out-Null\n      Start-Sleep -Milliseconds 25\n    }\n    [CU.N]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'scroll' {\n    $d = -120 * $Amount\n    [CU.N]::mouse_event(0x0800, 0, 0, $d, [System.UIntPtr]::Zero)\n    \"OK\"\n  }\n  'type' {\n    Set-Clipboard -Value $Text\n    Start-Sleep -Milliseconds 180\n    [System.Windows.Forms.SendKeys]::SendWait('^v')\n    if ($Amount -eq 1) { Start-Sleep -Milliseconds 350; Set-Clipboard -Value ' ' }\n    \"OK\"\n  }\n  'key' {\n    [System.Windows.Forms.SendKeys]::SendWait($Key)\n    \"OK\"\n  }\n  'focus' {\n    $p = Get-Process | Where-Object { $_.MainWindowTitle -and ($_.MainWindowTitle -match $Target -or $_.ProcessName -match $Target) } | Select-Object -First 1\n    if (-not $p) { \"NOTFOUND\" }\n    else {\n      [CU.N]::ShowWindow($p.MainWindowHandle, 9) | Out-Null\n      [CU.N]::SetForegroundWindow($p.MainWindowHandle) | Out-Null\n      \"OK|\" + $p.ProcessName + ' :: ' + $p.MainWindowTitle\n    }\n  }\n  'launch' {\n    $cands = @()\n    switch -Regex ($Target) {\n      '^(chrome|\u0643\u0631\u0648\u0645|\u062c\u0648\u062c\u0644 \u0643\u0631\u0648\u0645)$' { $cands = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\", \"$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe\") }\n      '^(edge|\u0625\u064a\u062f\u062c|\u0627\u062f\u062c|\u0627\u064a\u062f\u062c|msedge)$' { $cands = @(\"$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe\", \"${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe\") }\n      '^(explorer|\u0645\u0633\u062a\u0643\u0634\u0641)$' { $cands = @(\"C:\\Windows\\explorer.exe\") }\n      default { $cands = @() }\n    }\n    $exe = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1\n    if ($exe) { Start-Process -FilePath $exe; \"OK|$exe\" }\n    elseif ($Target -match '^(https?://|www\\.)') { Start-Process $Target; \"OK|$Target\" }\n    else { Start-Process $Target; \"OK|$Target\" }\n  }\n  'windows' {\n    (Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -First 30 | ForEach-Object { $_.ProcessName + ' :: ' + $_.MainWindowTitle }) -join \"`n\"\n  }\n  'info' {\n    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n    \"screen=$($vs.Width)x$($vs.Height) user=$env:USERNAME host=$env:COMPUTERNAME ps=$($PSVersionTable.PSVersion)\"\n  }\n  default { \"ERR unknown op $Op\" }\n}\n";
 const CU_MAX_STEPS = Number(process.env.CU_MAX_STEPS || 22);
 const CU_DRY = process.env.CU_DRY === '1';
-let cuPrepared = false;
+const CU_PKGS = ['node-screenshots', '@nut-tree-fork/nut-js'];
+let cuLibs = null;
+let cuInstallTried = false;
 
-function cuPrep() {
-  if (cuPrepared) return;
-  try { fs.mkdirSync(CU_DIR, { recursive: true }); } catch (e) {}
-  try { fs.writeFileSync(CU_PS1, CU_PS, 'utf8'); } catch (e) { log('cu ps1 write: ' + e.message); }
-  cuPrepared = true;
+function cuModPath(name) { return path.join(__dirname, 'node_modules', name); }
+
+function cuRequire() {
+  const ns = require(cuModPath('node-screenshots'));
+  const nj = require(cuModPath('@nut-tree-fork/nut-js'));
+  return { ns, nj };
 }
 
-function cuPS(args) {
-  cuPrep();
-  const isWin = process.platform === 'win32';
-  const exe = isWin ? 'powershell.exe' : 'pwsh';
-  const full = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', CU_PS1].concat(args);
+function cuInstall() {
   return new Promise(resolve => {
-    execFile(exe, full, { cwd: CU_DIR, timeout: 70000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, out: String(stdout || '').trim(), err: (String(stderr || '').trim() || (err ? String(err.message || '') : '')) });
+    const isWin = process.platform === 'win32';
+    const list = CU_PKGS.join(' ');
+    const npmPath = isWin ? path.join(path.dirname(process.execPath), 'npm.cmd') : 'npm';
+    const line = '"' + npmPath + '" install --no-audit --no-fund --no-save --no-package-lock --loglevel=error --prefix "' + __dirname + '" ' + list;
+    let exe, args;
+    if (isWin) { exe = 'cmd.exe'; args = ['/d', '/s', '/c', line]; }
+    else { exe = 'npm'; args = ['install', '--no-audit', '--no-fund', '--loglevel=error', '--prefix', __dirname].concat(CU_PKGS); }
+    log('cu install: ' + line);
+    execFile(exe, args, { cwd: __dirname, timeout: 600000, maxBuffer: 8 * 1024 * 1024, env: childEnv(), windowsHide: true }, (err, stdout, stderr) => {
+      resolve({ ok: !err, out: String(stdout || '').slice(-1200), err: String(stderr || '').slice(-1200) + (err ? ' ' + String(err.message || '') : '') });
     });
   });
+}
+
+async function cuLoad() {
+  if (cuLibs) return cuLibs;
+  try { cuLibs = cuRequire(); return cuLibs; } catch (e) { log('cu deps missing: ' + e.message); }
+  if (cuInstallTried) throw new Error('مكتبات التحكم مش متثبتة');
+  cuInstallTried = true;
+  const r = await cuInstall();
+  if (!r.ok) throw new Error('تثبيت مكتبات التحكم فشل: ' + (r.err || r.out).slice(0, 300));
+  cuLibs = cuRequire();
+  return cuLibs;
 }
 
 async function cuGet(p) {
@@ -195,99 +211,174 @@ async function cuGet(p) {
   return r.json();
 }
 
-const CU_KEYS = {
-  enter: '{ENTER}', return: '{ENTER}', tab: '{TAB}', esc: '{ESC}', escape: '{ESC}',
-  space: ' ', backspace: '{BACKSPACE}', delete: '{DELETE}', del: '{DELETE}',
-  up: '{UP}', down: '{DOWN}', left: '{LEFT}', right: '{RIGHT}',
-  home: '{HOME}', end: '{END}', pgup: '{PGUP}', pgdn: '{PGDN}', pageup: '{PGUP}', pagedown: '{PGDN}',
-  'ctrl+l': '^l', 'ctrl+t': '^t', 'ctrl+w': '^w', 'ctrl+a': '^a', 'ctrl+c': '^c', 'ctrl+v': '^v',
-  'ctrl+x': '^x', 'ctrl+z': '^z', 'ctrl+s': '^s', 'ctrl+f': '^f', 'ctrl+n': '^n', 'ctrl+r': '^r',
-  'ctrl+shift+t': '^+t', 'alt+f4': '%{F4}', 'alt+tab': '%{TAB}', 'alt+left': '%{LEFT}', 'alt+right': '%{RIGHT}',
-  'shift+tab': '+{TAB}', 'ctrl+plus': '^{ADD}', 'ctrl+minus': '^{SUBTRACT}'
+const CU_KEYMAP = {
+  enter: 'Enter', return: 'Enter', tab: 'Tab', esc: 'Escape', escape: 'Escape', space: 'Space',
+  backspace: 'Backspace', delete: 'Delete', del: 'Delete', insert: 'Insert',
+  up: 'Up', down: 'Down', left: 'Left', right: 'Right',
+  home: 'Home', end: 'End', pgup: 'PageUp', pageup: 'PageUp', pgdn: 'PageDown', pagedown: 'PageDown',
+  win: 'LeftSuper', meta: 'LeftSuper', ctrl: 'LeftControl', control: 'LeftControl',
+  alt: 'LeftAlt', shift: 'LeftShift',
+  'ctrl+l': 'CTRL+L', 'ctrl+t': 'CTRL+T', 'ctrl+w': 'CTRL+W', 'ctrl+a': 'CTRL+A', 'ctrl+c': 'CTRL+C',
+  'ctrl+v': 'CTRL+V', 'ctrl+x': 'CTRL+X', 'ctrl+z': 'CTRL+Z', 'ctrl+s': 'CTRL+S', 'ctrl+f': 'CTRL+F',
+  'ctrl+n': 'CTRL+N', 'ctrl+r': 'CTRL+R', 'ctrl+p': 'CTRL+P', 'ctrl+d': 'CTRL+D',
+  'ctrl+shift+t': 'CTRL+SHIFT+T', 'ctrl+shift+n': 'CTRL+SHIFT+N', 'ctrl+shift+i': 'CTRL+SHIFT+I',
+  'alt+tab': 'ALT+TAB', 'alt+f4': 'ALT+F4', 'alt+left': 'ALT+LEFT', 'alt+right': 'ALT+RIGHT',
+  'shift+tab': 'SHIFT+TAB', 'ctrl+plus': 'CTRL+ADD', 'ctrl+minus': 'CTRL+SUBTRACT',
+  'f1': 'F1', 'f2': 'F2', 'f3': 'F3', 'f4': 'F4', 'f5': 'F5', 'f6': 'F6', 'f7': 'F7', 'f8': 'F8',
+  'f9': 'F9', 'f10': 'F10', 'f11': 'F11', 'f12': 'F12'
 };
-function cuKeyToken(k) {
-  const s = String(k || '').toLowerCase().trim();
-  if (CU_KEYS[s]) return CU_KEYS[s];
-  if (/^f([1-9]|1[0-2])$/.test(s)) return '{' + s.toUpperCase() + '}';
-  if (s.length === 1) return s;
-  return '';
+
+async function cuPressCombo(nj, spec) {
+  const { keyboard, Key } = nj;
+  const parts = String(spec || '').toLowerCase().split('+').map(x => x.trim()).filter(Boolean);
+  if (!parts.length) return false;
+  const keys = [];
+  for (const part of parts) {
+    const name = CU_KEYMAP[part] || (part.length === 1 ? part.toUpperCase() : '');
+    const key = name && Key[name];
+    if (!key) return false;
+    keys.push(key);
+  }
+  if (keys.length === 1) { await keyboard.pressKey(keys[0]); await keyboard.releaseKey(keys[0]); return true; }
+  for (const k of keys) await keyboard.pressKey(k);
+  for (const k of keys.slice().reverse()) await keyboard.releaseKey(k);
+  return true;
+}
+
+async function cuWinField(w, name) {
+  try {
+    const v = w[name];
+    return (typeof v === 'function') ? await v.call(w) : await v;
+  } catch (e) { return ''; }
 }
 
 async function cuShot() {
   const f = path.join(CU_DIR, 'shot.jpg');
   if (process.env.CU_SHOT_FILE) {
-    try { cuPrep(); fs.copyFileSync(process.env.CU_SHOT_FILE, f); } catch (e) { return { error: 'test shot: ' + e.message }; }
+    try { fs.mkdirSync(CU_DIR, { recursive: true }); fs.copyFileSync(process.env.CU_SHOT_FILE, f); } catch (e) { return { error: 'test shot: ' + e.message }; }
     return { file: f, ox: 0, oy: 0, sw: 1920, sh: 1080, w: 1440, h: 810, title: 'test window', bytes: 1 };
   }
-
-  if (process.env.CU_SHOT_FILE) {
-    try { cuPrep(); fs.copyFileSync(process.env.CU_SHOT_FILE, f); } catch (e) { return { error: 'test shot: ' + e.message }; }
-    return { file: f, sw: 1920, sh: 1080, w: 1440, h: 810, title: 'test window', bytes: 1 };
+  let libs;
+  try { libs = await cuLoad(); } catch (e) { return { error: String(e.message || e).slice(0, 400) }; }
+  try { fs.mkdirSync(CU_DIR, { recursive: true }); } catch (e) {}
+  let mon, img;
+  try {
+    const mons = libs.ns.Monitor.all();
+    if (!mons || !mons.length) return { error: 'مفيش شاشة ظاهرة للالتقاط' };
+    mon = mons.find(m => { try { return m.isPrimary(); } catch (e) { return false; } }) || mons[0];
+    img = await mon.captureImage();
+  } catch (e) {
+    return { error: 'التقاط الشاشة فشل: ' + String((e && e.message) || e).slice(0, 300) };
   }
-  const r = await cuPS(['-Op', 'shot', '-Out', f]);
-  if (/\bLOCKED\b/.test(r.out)) return { error: 'شاشة الجهاز مقفولة (Lock). افتح القفل من الجهاز نفسه وأنا أكمل.' };
-  const allm = String(r.out).match(/(-?\d+),(-?\d+)\|(\d+)x(\d+)\|(\d+)x(\d+)\|?([\s\S]*)/g);
-  const m = allm && allm.length ? /(-?\d+),(-?\d+)\|(\d+)x(\d+)\|(\d+)x(\d+)\|?([\s\S]*)/.exec(allm[allm.length - 1]) : null;
-  if (!m) return { error: 'الشاشة مش راضية تتصور: ' + (r.err || r.out || 'مفيش رد').slice(0, 300) };
-  let size = 0;
-  try { size = fs.statSync(f).size; } catch (e) { return { error: 'مفيش ملف صورة: ' + e.message }; }
-  if (!size) return { error: 'الصورة طلعت فاضية' };
-  return { file: f, ox: Number(m[1]), oy: Number(m[2]), sw: Number(m[3]), sh: Number(m[4]), w: Number(m[5]), h: Number(m[6]), title: String(m[7] || '').trim(), bytes: size };
+  let buf;
+  try { buf = await img.toJpeg(65); } catch (e) { try { buf = await img.toPng(); } catch (e2) { return { error: 'ترميز الصورة فشل: ' + String((e2 && e2.message) || e2).slice(0, 200) }; } }
+  if (!buf || !buf.length) return { error: 'الصورة طلعت فاضية' };
+  try { fs.writeFileSync(f, buf); } catch (e) { return { error: 'حفظ الصورة فشل: ' + e.message }; }
+  let title = '';
+  try {
+    const wins = await libs.nj.getWindows();
+    for (const w of wins) { if (await cuWinField(w, 'isFocused')) { title = (await cuWinField(w, 'appName')) + ' :: ' + (await cuWinField(w, 'title')); break; } }
+  } catch (e) {}
+  const sw = Number(mon.width()) || Number(img.width) || 0;
+  const sh = Number(mon.height()) || Number(img.height) || 0;
+  return { file: f, ox: Number(mon.x()) || 0, oy: Number(mon.y()) || 0, sw, sh, w: Number(img.width) || sw, h: Number(img.height) || sh, title, bytes: buf.length };
 }
 
 async function cuWindows() {
-  const r = await cuPS(['-Op', 'windows']);
-  return r.ok ? r.out.slice(0, 1200) : '';
+  try {
+    const libs = await cuLoad();
+    const wins = await libs.nj.getWindows();
+    const out = [];
+    for (const w of wins.slice(0, 25)) {
+      try {
+        const t = await cuWinField(w, 'title');
+        if (!t) continue;
+        out.push((await cuWinField(w, 'appName')) + ' :: ' + t);
+      } catch (e) {}
+    }
+    return out.join('\n').slice(0, 1200);
+  } catch (e) { return ''; }
 }
 
 async function cuAct(a, shot) {
   const t = String((a && a.type) || '').toLowerCase();
   if (CU_DRY) return { ok: true, note: '(تجريبي) ' + t };
-  const ox = Number(shot.ox) || 0, oy = Number(shot.oy) || 0;
-  const scx = v => ox + Math.round(Number(v) * shot.sw / shot.w);
-  const scy = v => oy + Math.round(Number(v) * shot.sh / shot.h);
-  if (t === 'click' || t === 'double_click' || t === 'right_click' || t === 'move' || t === 'drag') {
-    const x = scx(a.x), y = scy(a.y);
-    if (!isFinite(x) || !isFinite(y)) return { ok: false, note: 'إحداثيات غلط' };
-    let op = 'click';
-    if (t === 'double_click') op = 'dclick';
-    else if (t === 'right_click') op = 'rclick';
-    else if (t === 'move') op = 'move';
-    else if (t === 'drag') op = 'drag';
-    const args = ['-Op', op, '-X', String(x), '-Y', String(y)];
-    if (op === 'drag') args.push('-X2', String(scx(a.x2)), '-Y2', String(scy(a.y2)));
-    const r = await cuPS(args);
-    return { ok: r.ok && !/^ERR/.test(r.out), note: op + ' عند ' + x + ',' + y + (r.ok ? '' : ' — ' + r.err) };
-  }
-  if (t === 'type') {
-    const text = String(a.text || '');
-    if (!text) return { ok: false, note: 'مفيش نص' };
-    const r = await cuPS(['-Op', 'type', '-Text', text, '-Amount', a.sensitive ? '1' : '0']);
-    return { ok: r.ok, note: 'كتب ' + (a.sensitive ? '[نص حساس — مش بيتسجل]' : text.slice(0, 60)) };
-  }
-  if (t === 'key') {
-    const tok = cuKeyToken(a.key);
-    if (!tok) return { ok: false, note: 'زرار مش معروف: ' + String(a.key || '') };
-    const r = await cuPS(['-Op', 'key', '-Key', tok]);
-    return { ok: r.ok, note: 'زرار ' + a.key };
-  }
-  if (t === 'scroll') {
-    const n = Math.max(-10, Math.min(10, Number(a.amount || 3)));
-    const r = await cuPS(['-Op', 'scroll', '-Amount', String(n)]);
-    return { ok: r.ok, note: 'تمرير ' + n };
-  }
-  if (t === 'focus') {
-    const r = await cuPS(['-Op', 'focus', '-Target', String(a.target || '')]);
-    return { ok: r.ok && r.out !== 'NOTFOUND', note: r.out === 'NOTFOUND' ? 'مفيش نافذة بالاسم ده' : ('ركّز على ' + r.out.replace(/^OK\|/, '')) };
-  }
-  if (t === 'launch') {
-    const r = await cuPS(['-Op', 'launch', '-Target', String(a.target || '')]);
-    await new Promise(res => setTimeout(res, 2500));
-    return { ok: r.ok, note: 'فتح ' + String(a.target || '') + (r.ok ? '' : ' — ' + r.err) };
-  }
-  if (t === 'wait') {
-    await new Promise(res => setTimeout(res, 1500));
-    return { ok: true, note: 'استنى' };
+  let libs;
+  try { libs = await cuLoad(); } catch (e) { return { ok: false, note: String(e.message || e).slice(0, 200) }; }
+  const { mouse, keyboard, clipboard, Button, Point, Key } = libs.nj;
+  const kx = Number(shot.w) ? Number(shot.sw) / Number(shot.w) : 1;
+  const ky = Number(shot.h) ? Number(shot.sh) / Number(shot.h) : 1;
+  const sx = v => (Number(shot.ox) || 0) + Math.round(Number(v) * kx);
+  const sy = v => (Number(shot.oy) || 0) + Math.round(Number(v) * ky);
+  try {
+    if (t === 'click' || t === 'double_click' || t === 'right_click' || t === 'move' || t === 'drag') {
+      const x = sx(a.x), y = sy(a.y);
+      if (!isFinite(x) || !isFinite(y)) return { ok: false, note: 'إحداثيات غلط' };
+      await mouse.setPosition(new Point(x, y));
+      await new Promise(r => setTimeout(r, 90));
+      if (t === 'click') await mouse.click(Button.LEFT);
+      else if (t === 'double_click') { await mouse.click(Button.LEFT); await new Promise(r => setTimeout(r, 90)); await mouse.click(Button.LEFT); }
+      else if (t === 'right_click') await mouse.click(Button.RIGHT);
+      else if (t === 'drag') {
+        await mouse.pressButton(Button.LEFT);
+        const x2 = sx(a.x2), y2 = sy(a.y2);
+        const steps = 12;
+        for (let i = 1; i <= steps; i++) {
+          await mouse.setPosition(new Point(Math.round(x + (x2 - x) * i / steps), Math.round(y + (y2 - y) * i / steps)));
+          await new Promise(r => setTimeout(r, 25));
+        }
+        await mouse.releaseButton(Button.LEFT);
+      }
+      return { ok: true, note: t + ' عند ' + x + ',' + y };
+    }
+    if (t === 'type') {
+      const text = String(a.text || '');
+      if (!text) return { ok: false, note: 'مفيش نص' };
+      let pasted = false;
+      try { await clipboard.setContent(text); await new Promise(r => setTimeout(r, 150)); await cuPressCombo(libs.nj, 'ctrl+v'); pasted = true; } catch (e) { pasted = false; }
+      if (!pasted) await keyboard.type(text);
+      if (a.sensitive) { try { await clipboard.setContent(' '); } catch (e) {} }
+      return { ok: true, note: 'كتب ' + (a.sensitive ? '[نص حساس — مش بيتسجل]' : text.slice(0, 60)) };
+    }
+    if (t === 'key') {
+      const ok = await cuPressCombo(libs.nj, a.key);
+      return { ok, note: ok ? ('زرار ' + a.key) : ('زرار مش معروف: ' + String(a.key || '')) };
+    }
+    if (t === 'scroll') {
+      const n = Math.max(-15, Math.min(15, Number(a.amount || 3)));
+      if (n >= 0) await mouse.scrollDown(Math.max(1, n)); else await mouse.scrollUp(Math.max(1, -n));
+      return { ok: true, note: 'تمرير ' + n };
+    }
+    if (t === 'focus') {
+      const want = String(a.target || '').toLowerCase();
+      const wins = await libs.nj.getWindows();
+      for (const w of wins) {
+        try {
+          const title = String(await cuWinField(w, 'title') || '').toLowerCase();
+          const app = String(await cuWinField(w, 'appName') || '').toLowerCase();
+          if (want && (title.includes(want) || app.includes(want))) {
+            await w.focus();
+            return { ok: true, note: 'ركّز على ' + app + ' :: ' + title };
+          }
+        } catch (e) {}
+      }
+      return { ok: false, note: 'مفيش نافذة بالاسم ده' };
+    }
+    if (t === 'launch') {
+      const target = String(a.target || '').trim();
+      if (!target) return { ok: false, note: 'مفيش هدف' };
+      const { spawn } = require('child_process');
+      const isUrl = /^(https?:\/\/|www\.)/i.test(target);
+      try {
+        if (isUrl) spawn('cmd.exe', ['/d', '/s', '/c', 'start "" "' + target + '"'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        else spawn('cmd.exe', ['/d', '/s', '/c', 'start "" "' + target + '"'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      } catch (e) { return { ok: false, note: 'فتح ' + target + ' فشل: ' + String(e.message || '').slice(0, 120) }; }
+      await new Promise(r => setTimeout(r, 3000));
+      return { ok: true, note: 'فتح ' + target };
+    }
+    if (t === 'wait') { await new Promise(r => setTimeout(r, 1500)); return { ok: true, note: 'استنى' }; }
+  } catch (e) {
+    return { ok: false, note: 'الحركة فشلت: ' + String((e && e.message) || e).slice(0, 200) };
   }
   return { ok: false, note: 'نوع حركة مش معروف: ' + t };
 }

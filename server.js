@@ -337,7 +337,16 @@ async function callChat(system, history, attach, useSearch, tag, modelOverride) 
   const canFallback = Boolean(OPENROUTER_KEY && OPENROUTER_MODEL);
   if (Date.now() > geminiChatBlockedUntil) {
     try {
-      const out = await callGemini(system, history, attach, useSearch);
+      let out = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { out = await callGemini(system, history, attach, useSearch); break; }
+        catch (e) {
+          const busy = e && (e.status === 429 || e.status === 503 || e.status === 500 || e.status === 502 || e.status === 504);
+          if (!busy || attempt === 2) throw e;
+          console.log('gemini busy', e.status, 'retry', attempt + 1);
+          await new Promise(r => setTimeout(r, 700 + attempt * 1300));
+        }
+      }
       if (!looksLikeRefusal(out) || !canFallback) {
         console.log('chat provider: gemini', MODEL, tag || '');
         return out;
@@ -2600,7 +2609,11 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'الخدمة وصلت للحد المسموح دلوقتي. جرب بعد شوية.' : 'حصلت مشكلة مؤقتة. جرب تاني.');
   }
   if (modelNote) reply = modelNote + reply;
-  if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
+  if (channel === 'tg' && reply) {
+    reply = reply.replace(/^[ \t]*الموديل:.*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+    if (lastModelUsed && lastModelUsed !== MODEL) reply = '⚠️ رديت من موديل بديل لأن جوجل كان مشغول.\n\n' + reply;
+    reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
+  }
   if (reply && degenScore(reply) >= 6) {
     console.log('degen detected', uid, degenScore(reply), reply.length);
     try {
@@ -2617,7 +2630,8 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       console.log('review answer', rv.status, rv.confidence, reply.length);
     } catch (e) { console.error('review answer fail', e.message); }
   }
-  await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', reply]);
+  const replyForHistory = String(reply || '').replace(/\n\nالموديل: [^\n]*$/, '').replace(/^⚠️ رديت من موديل بديل[^\n]*\n\n/, '');
+  await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', replyForHistory]);
   if (channel === 'tg') {
     pool.query(`SELECT count(*)::int c FROM ${cfg.messages} WHERE ${cfg.idCol}=$1`, [uid])
       .then(r => { if (r.rows[0] && r.rows[0].c >= 2) return tgUpdateMemory(uid); })
