@@ -447,7 +447,7 @@ async function post(p, body) {
   log('start pid=' + process.pid + ' dir=' + DIR);
   let connected = false, lastHash = '';
   const watchdog = rollbackWatch();
-  setInterval(checkUpdate, 10 * 60 * 1000);
+  setInterval(checkUpdate, 2 * 60 * 1000);
   setTimeout(checkUpdate, 8000);
   try { lastHash = fs.readFileSync(path.join(DIR, '.agent-report-hash'), 'utf8').trim(); } catch (e) {}
   for (;;) {
