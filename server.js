@@ -1726,7 +1726,9 @@ async function handleApproval(chatId, text) {
   const no = /^(\/الغي|الغي|ألغي|الغاء|cancel)$/i.test(t);
   const vdone = /^(خلصت التحقق|تم التحقق|عملت التحقق|خلصت|تم|verify done|\/verify)$/i.test(t);
   if (!yes && !no && !vdone) return false;
-  const j = (await jobAwaiting(chatId)) || (vdone ? await jobVerifyAwaiting(chatId) : null);
+  let j = null;
+  if (vdone && !yes && !no) j = (await jobVerifyAwaiting(chatId)) || (await jobAwaiting(chatId));
+  else j = await jobAwaiting(chatId);
   if (!j) return false;
   const plan = Array.isArray(j.plan) ? j.plan : [];
   if (no) {
@@ -2136,7 +2138,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       return;
     } catch (e) { console.log('task job fail', String(e.message || e).slice(0, 80)); }
   }
-  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة صارمة: ممنوع تكتب أي لينك أو رقم أو سعر أو تاريخ من غير مصدر حقيقي في نتايج البحث أو في الذاكرة؛ لو مفيش مصدر قول إنك مش متأكد ومتخترعش لينك.';
+  const sysPrompt = AGENTS[u.agent].sys + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.';
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
   try {
@@ -2163,11 +2165,6 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       else reply = cutDegen(reply) + '\n\n(اختصرت الرد ده لأن فيه تكرار.)';
     } catch (e) { reply = cutDegen(reply) + '\n\n(اختصرت الرد ده لأن فيه تكرار.)'; }
     console.log('degen handled', uid, degenScore(reply), reply.length);
-  }
-  if (reply && /https?:\/\//.test(reply)) {
-    const g = stripUnverifiedLinks(reply, searchCtx);
-    if (g.dropped) console.log('links dropped', uid, g.dropped);
-    reply = g.text;
   }
   if (reply && reply.length > 1200) {
     try {
