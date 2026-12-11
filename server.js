@@ -1750,6 +1750,22 @@ app.post('/admin/run', (req, res) => {
   tgResearch(chatId, cleanAsk, srcList.length ? { extraSources: srcList } : {}).catch(e => console.error('admin run fail', e.message));
   return res.json({ ok: true, chatId: chatId, extraSources: srcList.length });
 });
+let adminSaySeq = 0;
+app.post('/admin/say', (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const chatId = String((req.body && req.body.chatId) || '').trim();
+  const text = String((req.body && req.body.text) || '').slice(0, 4000);
+  if (!/^-?[0-9]{5,20}$/.test(chatId) || !text.trim()) return res.status(400).json({ error: 'bad input' });
+  const sent = [];
+  const send = async (to, body) => { sent.push({ to: String(to), text: String(body) }); try { return await tgSend(to, body); } catch (e) { return null; } };
+  const t0 = Date.now();
+  adminSaySeq += 1;
+  const msgId = Number(String(Date.now()).slice(-8)) * 100 + (adminSaySeq % 100);
+  botHandle({ channel: 'tg', userId: chatId, userName: 'Bench', msgId: msgId, isText: true, rawText: text, mediaAtt: null, send: send, sendMenu: tgSendMenuInline, sendPhoto: tgSendPhoto, sendAudio: tgSendAudio, sendVoice: tgSendVoice })
+    .then(() => res.json({ ok: true, ms: Date.now() - t0, sent: sent }))
+    .catch(e => res.json({ ok: false, ms: Date.now() - t0, error: String((e && e.message) || e).slice(0, 200), sent: sent }));
+});
 app.post('/admin/chat', (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
