@@ -544,6 +544,7 @@ const AR_FOLD = s => String(s || '')
   .replace(/\s+/g, ' ')
   .trim();
 const IMG_VERB = '(?:ارسم|ارسمي|ارسملي|ارسم ليا|ارسم لي|ارسملى|رسملي|صمم|صممي|صمملي|صمملنا|تخيل|تخيلي|تخيللي|صورلي|صور لي|اعمل|اعملي|اعمللي|اعمل لي|عايز|عايزه|عاوز|عاوزه|محتاج|محتاجه|نفسي|ممكن|عدل|عدلي|غير|غيري|بدل|بدلي|لون|لوني|حول|حولي|اضف|ضيف|شيل|امسح|احذف|حط|خلي)';
+const PROGRAM_NOUN = /(برنامج|تطبيق|أبليكيشن|ابليكيشن|برمجة|سكربت|سكريبت|آلة\s*حاسبة|الة\s*حاسبة|حاسبة|ازرار|أزرار|واجهة|واجهه|exe|app\b)/i;
 const IMG_STRONG = /(?:^|\s)(?:ارسم|ارسمي|ارسملي|ارسم ليا|ارسم لي|ارسملى|رسملي|صمم|صممي|صمملي|صمملنا|تخيل|تخيلي|تخيللي|صورلي|صور لي)(?=\s|$)/;
 const IMG_NOUN = /(?:^|\s)(?:صوره|صور|رسمه|رسم|تصميم|لوجو|شعار|بوستر|بانر|كارت|خلفيه|ايقونه|ملصق|كاريكاتير)(?=\s|$)/;
 const IMG_SOFT = new RegExp('(?:^|\\s)(?:اعمل|اعملي|اعمللي|اعمل لي|عايز|عايزه|عاوز|عاوزه|محتاج|محتاجه|نفسي|ممكن|عدل|عدلي|غير|غيري|بدل|بدلي|لون|لوني|حول|حولي|اضف|ضيف|شيل|امسح|احذف|حط|خلي)(?=\\s|$)');
@@ -553,6 +554,7 @@ function isImageRequest(text) {
   const t = AR_FOLD(text);
   if (!t) return false;
   if (IMG_NOTIMG.test(t) && !IMG_NOUN.test(t)) return false;
+  if (PROGRAM_NOUN.test(t)) return false;
   if (IMG_STRONG.test(t)) return true;
   return IMG_SOFT.test(t) && IMG_NOUN.test(t);
 }
@@ -2048,7 +2050,7 @@ function agentScriptIntent(t) {
   if (!s || s.length > 400 || s.startsWith('/')) return '';
   if (/(جافا\s*سكريبت|javascript|node|html|css|php|react|sql|bash|shell|powershell)/i.test(s)) return '';
   const asksScript = /(سكربت|سكريبت|script|برنامج|تطبيق|أبليكيشن|ابليكيشن|app|أداة|اداة|tool|كود|code)/i.test(s);
-  const asksWrite = /(اكتب|اعمل|سوّي|سوي|اعملي|انشئ|أنشئ|عايز|محتاج|شغل|نفذ|جرب|اختبر)/i.test(s);
+  const asksWrite = /(اكتب|اعمل|سوّي|سوي|اعملي|انشئ|أنشئ|عايز|محتاج|شغل|نفذ|جرب|اختبر|صمم|صممي|صمملي|ابني|بنلي)/i.test(s);
   const py = /(python|بايثون)/i.test(s);
   if (!(py && asksWrite) && !(asksScript && asksWrite)) return '';
   return s;
