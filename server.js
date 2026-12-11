@@ -170,7 +170,7 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   await pool.query('DELETE FROM conversations WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
   res.json({ ok: true });
 }));
-const GEMINI_KEYS = String(process.env.GEMINI_KEYS || process.env.GEMINI_API_KEY || '').split(/[,\s]+/).filter(Boolean);
+const GEMINI_KEYS = String((process.env.GEMINI_KEYS || '') + ',' + (process.env.GEMINI_API_KEY || '')).split(/[,\s]+/).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
 const KEY_STATE = GEMINI_KEYS.map(k => ({ key: k, deadUntil: 0, hits: 0 }));
 let lastKeyUsed = '';
 function keyLabel(k) { return k ? (k.slice(0, 6) + '…' + k.slice(-4)) : 'none'; }
