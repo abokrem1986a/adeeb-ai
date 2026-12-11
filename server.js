@@ -1404,7 +1404,7 @@ async function jobStatusText(id) {
   return '🧩 مهمة ' + j.id + '\nالحالة: ' + j.status + '\nالاستعلام: ' + j.query + '\n\n' + lines + '\n\nسجل المحاولات:\n' + (lg || '—') + '\n\n' + usage;
 }
 // ---------- phase 3: dynamic plan jobs with an approval gate ----------
-const EXTERNAL_RE = /(send|email|mail|whatsapp|telegram|message|sms|post|publish|deploy|release|pay|buy|order|book|subscribe|invite|share|delete|remove|refund|transfer|account|password|ابعت|ارسل|أرسل|رسالة|واتساب|تليجرام|انشر|ديبلوي|ادفع|اشتري|اطلب|احجز|اشترك|امسح|حول|حساب|باسورد|كلمة السر)/i;
+const EXTERNAL_RE = /\b(send|email|mail|whatsapp|telegram|message|sms|post|publish|deploy|release|pay|buy|order|book|subscribe|invite|share|delete|remove|refund|transfer|account|password)\b|(ابعت|ارسل|أرسل|رسالة|رسائل|ايميل|إيميل|بريد|واتساب|تليجرام|انشر|ديبلوي|ادفع|اشتري|اطلب|احجز|اشترك|امسح|تحويل|حوّل|أحوّل|احول|حوالة|باسورد|كلمة السر)/i;
 function parsePlanCommand(text) {
   const m = String(text || '').trim().match(/^\/(?:plan|خطة|خطط)\s+([\s\S]+)$/i);
   return m ? m[1].trim().slice(0, 900) : '';
@@ -1621,7 +1621,7 @@ app.post('/admin/run', (req, res) => {
   if (!/^-?[0-9]{5,20}$/.test(chatId) || text.length < 10) return res.status(400).json({ error: 'bad input' });
   const planAsk = parsePlanCommand(text);
   if (planAsk) {
-    (async () => { try { const id = await planCreate(chatId, planAsk); planRun(id, { resume: true }).catch(e => console.error('admin plan fail', e.message)); } catch (e) { console.error('admin plan create fail', e.message); } })();
+    (async () => { try { const id = await planCreate(chatId, planAsk); planRun(id).catch(e => console.error('admin plan fail', e.message)); } catch (e) { console.error('admin plan create fail', e.message); } })();
     return res.json({ ok: true, chatId: chatId, mode: 'plan' });
   }
   if (/^(\/موافق|موافق|اوافق|أوافق|approve|\/الغي|الغي|ألغي|الغاء|cancel)$/i.test(text.trim())) {
@@ -1729,7 +1729,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
       try {
         const pid = await planCreate(uid, planGoal);
         await pool.query(`INSERT INTO ${cfg.messages}(${cfg.idCol},role,content) VALUES($1,$2,$3)`, [uid, 'assistant', '🗺️ خطة المهمة ' + pid]);
-        planRun(pid, { resume: true }).catch(e => console.error('plan run fail', pid, e.message));
+        planRun(pid).catch(e => console.error('plan run fail', pid, e.message));
         return;
       } catch (e) { console.error('plan create fail', String(e.message || e).slice(0, 80)); }
     }
