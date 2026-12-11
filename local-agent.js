@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
-const VERSION = '1.1.0';
+const VERSION = '1.4.0';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -376,7 +376,21 @@ async function sha256File(f) {
 
 function restartSelf() {
   try { const l = path.join(__dirname, 'agent.pid'); if (fs.existsSync(l) && String(fs.readFileSync(l, 'utf8')).trim() === String(process.pid)) fs.unlinkSync(l); } catch (e) {}
-  const child = require('child_process').spawn(process.execPath, [SELF].concat(process.argv.slice(2)), { cwd: process.cwd(), detached: true, stdio: 'ignore', env: process.env });
+  const args = process.argv.slice(2);
+  const isWin = process.platform === 'win32';
+  if (isWin) {
+    // open a fresh console window for the new version, then close this one
+    try {
+      require('child_process').spawn('cmd.exe', ['/c', 'start', '"Instinct Local Agent"', process.execPath, SELF].concat(args), { cwd: __dirname, detached: true, stdio: 'ignore', env: process.env }).unref();
+    } catch (e) { log('restart spawn failed: ' + e.message); }
+    const parent = process.ppid;
+    setTimeout(function () {
+      try { require('child_process').execFile('cmd.exe', ['/c', 'ping', '-n', '3', '127.0.0.1', '>nul', '&', 'taskkill', '/f', '/pid', String(parent)]); } catch (e) {}
+      process.exit(0);
+    }, 1500);
+    return;
+  }
+  const child = require('child_process').spawn(process.execPath, [SELF].concat(args), { cwd: process.cwd(), detached: true, stdio: 'ignore', env: process.env });
   child.unref();
   process.exit(0);
 }
