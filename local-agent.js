@@ -7,7 +7,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const zlib = require('zlib');
 
-const VERSION = '1.9.9';
+const VERSION = '1.10.0';
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = String(arg('url', '')).replace(/\/$/, '');
 const TOKEN = arg('token', '');
@@ -927,6 +927,33 @@ function ensureAutostart() {
     status.task = run('schtasks', ['/create', '/tn', 'Instinct Local Agent', '/tr', tr, '/sc', 'onlogon', '/rl', 'limited', '/f']);
     status.taskWatch = run('schtasks', ['/create', '/tn', 'Instinct Local Agent Watch', '/tr', tr, '/sc', 'minute', '/mo', '5', '/rl', 'limited', '/f']);
     status.runKey = run('reg', ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'InstinctLocalAgent', '/t', 'REG_SZ', '/d', tr, '/f']);
+    const user = String(process.env.USERNAME || '');
+    status.taskLogonUser = run('schtasks', ['/create', '/tn', 'Instinct Local Agent Logon', '/tr', tr, '/sc', 'onlogon', '/ru', user, '/rl', 'limited', '/f']);
+    // visible controls for the owner
+    try {
+      const stopCmd = [
+        '@echo off',
+        'echo Stopping the Instinct local agent and removing it from startup...',
+        'schtasks /delete /tn "Instinct Local Agent Watch" /f >nul 2>&1',
+        'schtasks /delete /tn "Instinct Local Agent" /f >nul 2>&1',
+        'schtasks /delete /tn "Instinct Local Agent Logon" /f >nul 2>&1',
+        'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v InstinctLocalAgent /f >nul 2>&1',
+        'taskkill /f /im node.exe /fi "WINDOWTITLE eq Instinct*" >nul 2>&1',
+        'for /f %%p in (agent.pid) do taskkill /f /pid %%p >nul 2>&1',
+        'echo Done. The agent will not start again by itself.',
+        'pause',
+      ].join('\r\n');
+      fs.writeFileSync(path.join(__dirname, 'stop-agent.cmd'), stopCmd, 'utf8');
+      const startCmd = [
+        '@echo off',
+        'echo Starting the Instinct local agent...',
+        'wscript.exe "%~dp0agent-watch.vbs"',
+        'echo Started. This window can be closed.',
+        'pause',
+      ].join('\r\n');
+      fs.writeFileSync(path.join(__dirname, 'start-agent.cmd'), startCmd, 'utf8');
+      status.controls = 'stop-agent.cmd / start-agent.cmd';
+    } catch (e) { status.controls = 'ERR ' + String(e.message || e).slice(0, 80); }
     log('autostart: task=' + status.task + ' | watch=' + status.taskWatch + ' | run=' + status.runKey);
   } catch (e) {
     status.error = String(e.message || e).slice(0, 200);
