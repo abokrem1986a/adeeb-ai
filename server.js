@@ -1891,6 +1891,28 @@ app.post('/admin/say', (req, res) => {
     .then(() => res.json({ ok: true, ms: Date.now() - t0, sent: sent }))
     .catch(e => res.json({ ok: false, ms: Date.now() - t0, error: String((e && e.message) || e).slice(0, 200), sent: sent }));
 });
+app.post('/admin/gemini-bench', async (req, res) => {
+  const want = process.env.ADMIN_TOKEN || '';
+  if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return res.status(500).json({ error: 'no key' });
+  const model = String((req.body && req.body.model) || '').slice(0, 80);
+  const prompt = String((req.body && req.body.prompt) || '').slice(0, 4000);
+  if (!model || !prompt) return res.status(400).json({ error: 'bad input' });
+  const t0 = Date.now();
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + key, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 4096 } })
+    });
+    const j = await r.json();
+    const ms = Date.now() - t0;
+    if (!r.ok) return res.json({ ok: false, model, status: r.status, ms, error: String((j.error && j.error.message) || 'failed').slice(0, 300) });
+    const cand = (j.candidates && j.candidates[0]) || {};
+    const text = ((cand.content && cand.content.parts) || []).map(p2 => p2.text || '').join('');
+    return res.json({ ok: true, model, status: r.status, ms, tokens: j.usageMetadata || null, finish: cand.finishReason || null, chars: text.length, text: text.slice(0, 4000) });
+  } catch (e) { return res.json({ ok: false, model, ms: Date.now() - t0, error: String(e.message || e).slice(0, 200) }); }
+});
 app.get('/admin/gemini-models', async (req, res) => {
   const want = process.env.ADMIN_TOKEN || '';
   if (!want || (req.headers['x-admin-token'] || '') !== want) return res.sendStatus(403);
