@@ -50,11 +50,31 @@ function childEnv() {
   return Object.assign({}, process.env, { TMP: TMPDIR_W, TEMP: TMPDIR_W, TMPDIR: TMPDIR_W });
 }
 
-function unsafe(cmd) {
+const MEDIA_EXT = /\.(jpe?g|png|gif|bmp|webp|heic|tiff?|svg|mp4|avi|mkv|mov|wmv|webm|m4v|flv)$/i;
+const WRITE_RE = /(>|>>|\bdel\b|\berase\b|\brm\b|\brmdir\b|\bmove\b|\bcopy\b|\bxcopy\b|\bren\b|\bmkdir\b|\bmd\b|\btouch\b|\bpip\s+install|\bnpm\s+i|\bgit\s+clone|\bcurl\s+-o|\bwget\b)/i;
+
+function pathTokens(cmd) {
+  return (String(cmd || '').match(/(?:[A-Za-z]:[\\/][^\s"']*|%[A-Za-z_]+%[\\/][^\s"']*|\/[^\s"']+)/g) || []);
+}
+
+function outsideWorkspace(tok) {
+  if (/%[A-Za-z_]+%/.test(tok)) return true; // env-based path: treat as outside, caller decides
+  if (/^[A-Za-z]:[\\/]/.test(tok)) return !inside(tok);
+  if (tok.startsWith('/')) return !inside(tok);
+  return false;
+}
+
+// returns {media} | {jail} | null
+function guardCommand(cmd) {
   const s = String(cmd || '');
-  if (/[A-Za-z]:[\\/]/.test(s)) return 'مسار مطلق على ويندوز';
-  if (/(^|[\s"'])\//.test(s)) return 'مسار مطلق';
-  if (s.includes('..')) return 'خروج من المجلد بـ ..';
+  if (s.includes('..')) return { jail: 'خروج من المجلد بـ ..' };
+  const toks = pathTokens(s);
+  const media = toks.filter(t => MEDIA_EXT.test(t) && outsideWorkspace(t));
+  if (media.length) return { media: media[0] };
+  if (WRITE_RE.test(s)) {
+    const bad = toks.filter(t => outsideWorkspace(t));
+    if (bad.length) return { jail: 'الكتابة مسموحة جوه مجلد Instinct Workspace بس: ' + bad[0] };
+  }
   return null;
 }
 
@@ -133,8 +153,9 @@ async function sendReport(connected) {
 function run(task) {
   const cmd = String(task.command || '');
   if (DANGER.test(cmd) && !task.approved) return { refused: true };
-  const bad = unsafe(cmd);
-  if (bad) return { jail: bad };
+  const g = guardCommand(cmd);
+  if (g && g.media) return { media: g.media };
+  if (g && g.jail) return { jail: g.jail };
   const isWin = process.platform === 'win32';
   const shell = isWin ? 'cmd.exe' : '/bin/sh';
   const flag = isWin ? ['/c', cmd] : ['-c', cmd];
@@ -150,7 +171,7 @@ function safeName(n) {
 }
 
 async function sendFile(rel) {
-  const bad = unsafe(rel);
+  const bad = unsafePath(rel);
   if (bad) return { stderr: 'مرفوض: ' + bad, code: 4 };
   const full = path.resolve(DIR, rel);
   if (!inside(rel)) return { stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 };
@@ -161,8 +182,16 @@ async function sendFile(rel) {
   return { stdout: j.delivered ? 'الملف اتبعت في الشات: ' + path.basename(full) : 'الملف اتخزن بس الإرسال فشل: ' + (j.error || j.reason || ''), code: j.delivered ? 0 : 1 };
 }
 
+function unsafePath(rel) {
+  const s2 = String(rel || '');
+  if (/[A-Za-z]:[\\/]/.test(s2)) return 'مسار مطلق على ويندوز';
+  if (/(^|[\s"'])\//.test(s2)) return 'مسار مطلق';
+  if (s2.includes('..')) return 'خروج من المجلد بـ ..';
+  return null;
+}
+
 function launchGui(rel) {
-  const bad = unsafe(rel);
+  const bad = unsafePath(rel);
   if (bad) return Promise.resolve({ stderr: 'مرفوض: ' + bad, code: 4 });
   if (!inside(rel)) return Promise.resolve({ stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 });
   const full = path.resolve(DIR, rel);
@@ -201,7 +230,7 @@ function sh(cmd, args, opts) {
 }
 
 async function buildExe(rel, outName) {
-  const bad = unsafe(rel);
+  const bad = unsafePath(rel);
   if (bad) return { stderr: 'مرفوض: ' + bad, code: 4 };
   if (!inside(rel)) return { stderr: 'مرفوض: الملف بره مجلد Instinct Workspace', code: 4 };
   const full = path.resolve(DIR, rel);
@@ -312,7 +341,8 @@ async function post(p, body) {
           console.log('task ' + task.id + ': ' + String(task.command).replace(/[^\x20-\x7E]/g, '?'));
           if (!inside('.')) throw new Error('jail');
           const out = await run(task);
-          if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4, hostname: os.hostname() });
+          if (out.media) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الملف ده صورة/فيديو بره مجلد العمل: ' + out.media + '\nمش هيتم أي لمس ليه (فتح/قراءة/تعديل/حذف/نقل/إرسال) غير بموافقتك الصريحة للملف ده بالذات. اكتب: /approve ' + task.id, exit_code: 5, hostname: os.hostname() });
+          else if (out.jail) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'مرفوض: ' + out.jail + ' - الشغل مسموح جوه مجلد Instinct Workspace بس.', exit_code: 4, hostname: os.hostname() });
           else if (out.refused) await post('/api/agent/result', { id: task.id, stdout: '', stderr: 'الأمر ده محتاج موافقة من الشات قبل التنفيذ.', exit_code: 3, hostname: os.hostname() });
           else await post('/api/agent/result', { id: task.id, stdout: out.stdout, stderr: out.stderr, exit_code: out.code, hostname: os.hostname() });
         }
