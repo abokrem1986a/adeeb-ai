@@ -12,7 +12,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
 let lastModelUsed = '';
-const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-2.1';
+const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
 const TTS_PROMPT = process.env.GEMINI_TTS_PROMPT || "You are a warm Egyptian woman in her late twenties, on the phone with a close friend, smiling while you talk. Speak natural Cairene Egyptian colloquial Arabic at a slightly slower, unhurried pace. Keep the rhythm of real speech: short natural pauses where a person would breathe, soft sentence endings, and no classical or MSA pronunciation of dialect words. Do not sound like an announcer, a narrator, or a text-to-speech engine. Say this:\n";
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -715,26 +715,37 @@ function isEditIntent(text) {
   return /^\s*(?:عدل|غير|بدل|شيل|امسح|احذف|اضف|حط|لون|خلي|حول|ارسم|صمم|اعمل|edit|change|remove|add|replace|make|turn)(?=\s|$)/i.test(AR_FOLD(text));
 }
 async function generateOrEditImage(prompt, att) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('NO_KEY');
+  const keysToTry = liveKeys(IMAGE_MODEL).map(s => s.key);
+  if (!keysToTry.length && process.env.GEMINI_API_KEY) keysToTry.push(process.env.GEMINI_API_KEY);
+  if (!keysToTry.length) throw new Error('NO_KEY');
   const input = [{ type: 'text', text: prompt }];
   if (att && att.data) {
     input.push({ type: 'image', mime_type: att.mime || 'image/jpeg', data: att.data });
   }
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },
-    body: JSON.stringify({ model: IMAGE_MODEL, input }),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error((j.error && j.error.message) || 'image error'); e.status = r.status; throw e; }
-  const outImg = j.output_image || (Array.isArray(j.outputs) && j.outputs.find(o => o.type === 'image' && o.data));
-  if (!outImg || !outImg.data) throw new Error('EMPTY_IMAGE');
-  const mime = outImg.mime_type || 'image/png';
-  const buf = Buffer.from(outImg.data, 'base64');
-  const id = crypto.randomBytes(12).toString('hex');
-  await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
-  return { id, url: '/api/images/' + id, mime, buf };
+  let lastErr = new Error('image error');
+  for (const key of keysToTry) {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },
+      body: JSON.stringify({ model: IMAGE_MODEL, input }),
+      signal: AbortSignal.timeout(45000),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      lastErr = new Error((j.error && j.error.message) || 'image error');
+      lastErr.status = r.status;
+      if (r.status === 429 || r.status === 503) continue;
+      throw lastErr;
+    }
+    const outImg = j.output_image || (Array.isArray(j.outputs) && j.outputs.find(o => o.type === 'image' && o.data));
+    if (!outImg || !outImg.data) throw new Error('EMPTY_IMAGE');
+    const mime = outImg.mime_type || 'image/png';
+    const buf = Buffer.from(outImg.data, 'base64');
+    const id = crypto.randomBytes(12).toString('hex');
+    await pool.query('INSERT INTO generated_images(id,mime,data) VALUES($1,$2,$3)', [id, mime, buf]);
+    return { id, url: '/api/images/' + id, mime, buf };
+  }
+  throw lastErr;
 }
 async function translatePrompt(text) {
   try {
