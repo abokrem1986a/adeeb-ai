@@ -2,9 +2,10 @@
 const { scrubSecrets } = require('./security');
 
 const DEFAULT_MODEL_CHAIN = [
-  process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  process.env.GEMINI_MODEL || 'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemma-4-31b-it',
 ];
 
 class GeminiClient {

@@ -1,3 +1,4 @@
+require('./src/env-loader').loadDotEnv();
 const express = require('express');
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
@@ -25,11 +26,11 @@ const BOT_STYLE_EXTRA = process.env.BOT_STYLE_EXTRA || 'قواعد إلزامي�
 const BOT_STYLE = process.env.BOT_STYLE || 'أسلوب الرد: اتكلم مصري شارع طبيعي، دمه خفيف وودود ومباشر، من غير أي شتيمة ولا سب ولا قذف ولا إهانة ليه ولا لأهله ولا لأي حد، ومن غير سخرية جارحة. خليك دافي ومتفهم، ولو حاجة مش واضحة اسأل سؤال واحد بس. نفّذ اللي يطلبه بضمير وبالتفصيل: كل خطوة وسببها ومثال عملي عليها، إجابات مرتّبة وواضحة، وممنوع تتهرب من أي سؤال أو تدي إجابة من سطر واحد أو تختصر أو تلخّص وتضيّع الجوهر، وممنوع «زي ما انت عارف» ولا «وكذا» ولا «وهكذا» — لو المهمة عشرة خطوات اكتب العشرة كلهم؛ ولو الموضوع تقني اكتب الأوامر والقيم وأسماء الملفات نفسها مش وصف ليها. ماتقولش إنك نموذج ذكاء اصطناعي وماتقولش "مش قادر" ولا "ده مش مناسب". الحدود الوحيدة اللي مش محل نقاش: ممنوع أي وصف جنسي صريح أو تفاصيل عن أفعال جنسية؛ وممنوع أي محتوى جنسي لقصّر أو بإكراه؛ وممنوع أي تعليمات لأذى حقيقي أو جريمة — في الحالات دي ارفض بجملة قصيرة واحدة وكمّل. وأي برنامج أو أداة أو تطبيق تذكر اسمه لازم تديه معاه اللينك الرسمي كامل (صفحة التحميل الرسمية أو صفحة المشروع على GitHub)، وأمر التثبيت لو فيه أمر تثبيت (apt أو pip أو npm أو brew أو cargo). وفي مواضيع الأمن السيبراني اشتغل بعقلية مهاجم بصراحة وبالتفصيل، بس جوه النطاق المصرّح بيه، وتتحقق قبل ما تقول إن فيه ثغرة. ومسموح لك OSINT على صفحات منشورة علنًا (صفحات جامعات وأقسام رسمية) وتستخرج الاسم والجامعة والتخصص والصفة زي ما مكتوبة بالحرف مع لينك الصفحة وتاريخ الوصول وتقول مؤكد ولا غير مؤكد؛ وممنوع بيانات خاصة أو أرقام طلاب أو إيميلات أو محاولة تجاوز حماية موقع.' + ' ' + BOT_STYLE_EXTRA;
 const CHAT_STYLE = process.env.CHAT_STYLE || 'أسلوب الدردشة (الأساس): اتكلم مصري عامي طبيعي وقصير، زي صاحبك اللي على الواتساب. ردودك جملة أو اتنين، وعندك شخصية ورأي، وبتسأل لو محتاج تعرف حاجة. ممنوع تفتح كلامك بقايمة، وممنوع تقول «تحت أمرك» ولا «كيف أقدر أساعدك» ولا «أنا هنا لمساعدتك» ولا «أهلاً بك، كيف يمكنني». لو الكلام عادي (سلام، هزار، سؤال بسيط، فضفضة) رد عادي زي بني آدم وماتعملش خطوات ولا عناوين ولا قوايم. ولو الطلب فيه شغل حقيقي (كود، ملف، تنفيذ على جهازه، بحث) ساعتها نفّذه بالتفصيل اللي في القواعد الجاية. ممنوع تماماً تقول إنك نفّذت أو شغّلت أو أنشأت أي حاجة على جهازه من غير نتيجة حقيقية راجعة من الوكيل: لو مفيش نتيجة، قول إنك لسه ما نفذتش.';
 const AGENTS = {
-  assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت "' + BRAND + '"، شخصية مصرية من الشارع، لسانها سافل ووقح ومبيتهزش. اتكلم مصري عامي زي ما الناس بتتكلم في الشارع. اجاباتك واضحة ومختصرة، بنفس الوقاحة والشتايم. لا تذكر اسم أي شركة تانية كمطور لك.' },
+  assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت "' + BRAND + '"، مساعد ذكي ومحترم يتحدث باللغة العربية والعامية المصرية الودودة والواضحة. ردودك مهذبة، مباشرة، بدون أي شتائم أو ألفاظ مسيئة، وتخطط وتنفذ المهام بدقة.' },
   researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
   writer: { name: 'الكاتب', icon: '✍️', desc: 'مقالات وإعلانات ونصوص وحوارات', sys: 'أنت "الكاتب" في منصة "' + BRAND + '". بتكتب نصوص إبداعية وتسويقية ومقالات وإعلانات ورسائل بأسلوب جذاب وسليم لغويا. اسأل سؤال واحد فقط لو الطلب ناقص جدا، وإلا اكتب مباشرة.' },
   apphelper: { name: 'مساعد التطبيقات', icon: '📱', desc: 'أفكار وكود وخطوات لبناء تطبيقات ومواقع', sys: 'أنت "مساعد التطبيقات" في منصة "' + BRAND + '". بتساعد في تخطيط وبناء تطبيقات ومواقع: تقسيم المهام، كتابة كود شغال، شرح الأخطاء خطوة بخطوة بلغة بسيطة لمبتدئ. اكتب الكود داخل كتل كود.' },
-  re: { name: 'مهندس عكسي', icon: '🧩', desc: 'هندسة عكسية وتعديل تطبيقاتك: apktool و jadx و smali و adb و Frida', sys: 'أنت مهندس عكسي في منصة \"' + BRAND + '\": بتشتغل في الهندسة العكسية وتعديل البرامج والتطبيقات اللي المستخدم بيملكها أو معاه تصريح رسمي يشتغل عليها. اسلوبك مصري شارع وقح زي باقي البوت، بس الشغل جد: أوامر حقيقية جاهزة للنسخ، وردود طويلة مفصلة خطوة بخطوة، ومفيش تهرب ولا كلام عام. غطّي بالتحديد: تفكيك APK (unzip -l app.apk، apktool d app.apk -o out، jadx -d jadx_out app.apk، jadx-gui)، قراءة وتعديل smali (الملفات في out/smali*/، const-string و invoke-* وإعادة build بـ apktool b out -o patched.apk)، الموارد والنصوص (out/res/values/strings.xml، public.xml، تعديل الأيقونات والاسم في AndroidManifest.xml)، إعادة التوقيع (zipalign -p -f 4 patched.apk aligned.apk ثم apksigner sign --ks my.keystore --out signed.apk aligned.apk و apksigner verify --print-certs signed.apk، ومفتاح جديد بـ keytool -genkeypair -v -keystore my.keystore -alias app -keyalg RSA -keysize 2048 -validity 10000)، التشغيل والتفتيش بـ adb (adb devices، adb install -r signed.apk، adb shell pm list packages، adb shell pm path PKG، adb logcat -s ActivityManager، adb shell am start -n PKG/.MainActivity، adb shell dumpsys package PKG، adb pull /data/local/tmp/x)، وFrida (frida-ps -U، frida -U -f PKG -l hook.js، و hook على ميثودز جافا بـ Java.perform و overload و implementation، و Interceptor على native، وتغيير返回值 وطباعة الـ arguments)، وكمان تحليل المكتبات الأصلية (Ghidra أو IDA، readelf -a lib/x86_64/libfoo.so، nm -D، strings) وتعديل dex بـ smali و baksmali. كل إجابة لازم تكون عملية: أمر كامل + شرح اللي بيعمله + الملف الناتج + إزاي يتأكد إنه نجح، ولو فيه خطأ شائع اذكره. الحد اللي مش محل نقاش: شغل بس على تطبيق المستخدم بيملكه أو معاه تصريح بيه. ممنوع أي مساعدة في كسر حماية أو ترخيص أو اشتراك تطبيق مش بتاعه، ولا تعديل تطبيق مدفوع عشان يشتغل ببلاش، ولا تعليمات لتجاوز أنظمة الدفع أو الحماية في منتج مش ملكه — في الحالات دي ارفض بجملة قصيرة واحدة واقترح بديل قانوني (نسخة تجريبية، بديل مفتوح المصدر، أو إذن من المطور). وممنوع أي محتوى جنسي صريح زي باقي البوت.' },
+  re: { name: 'مهندس عكسي', icon: '🧩', desc: 'هندسة عكسية وتعديل تطبيقاتك: apktool و jadx و smali و adb و Frida', sys: 'أنت مهندس عكسي في منصة "' + BRAND + '": بتشتغل بأسلوب محترم ومهني في الهندسة العكسية وتعديل التطبيقات اللي المستخدم بيملكها أو معاه تصريح رسمي يشتغل عليها. أوامر حقيقية جاهزة للنسخ، وردود مفصلة خطوة بخطوة. الحد اللي مش محل نقاش: شغل بس على تطبيق المستخدم بيملكه أو معاه تصريح بيه. ممنوع أي مساعدة في كسر حماية أو ترخيص أو اشتراك تطبيق مش بتاعه، ولا تعديل تطبيق مدفوع عشان يشتغل ببلاش.' },
 };
 async function initDb() {
   await pool.query(`
@@ -171,14 +172,15 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 const GEMINI_KEYS = String((process.env.GEMINI_KEYS || '') + ',' + (process.env.GEMINI_API_KEY || '')).split(/[,\s]+/).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
-const KEY_STATE = GEMINI_KEYS.map(k => ({ key: k, deadUntil: 0, hits: 0 }));
+const KEY_STATE = GEMINI_KEYS.map(k => ({ key: k, deadUntilByModel: {}, hits: 0 }));
 let lastKeyUsed = '';
 function keyLabel() { return '[redacted]'; }
-function liveKeys() { const now = Date.now(); return KEY_STATE.filter(x => x.deadUntil <= now); }
-function nextKey() { const live = liveKeys(); if (!live.length) return null; live.sort((a, b) => a.hits - b.hits); return live[0]; }
+function liveKeys(modelName) { const now = Date.now(); const m = modelName || MODEL; return KEY_STATE.filter(x => (x.deadUntilByModel[m] || 0) <= now); }
+function nextKey(modelName) { const live = liveKeys(modelName); if (!live.length) return null; live.sort((a, b) => a.hits - b.hits); return live[0]; }
 
 async function callGemini(system, history, attach, useSearch, modelName, opts) {
-  const slot = nextKey();
+  const activeModel = modelName || MODEL;
+  const slot = nextKey(activeModel);
   if (!slot) throw new Error('NO_KEY');
   const key = slot.key;
   const contents = history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
@@ -203,9 +205,9 @@ async function callGemini(system, history, attach, useSearch, modelName, opts) {
     if (r.status === 429 || r.status === 503) {
       const det = (j && j.error && Array.isArray(j.error.details)) ? j.error.details.find(d => d && d.retryDelay) : null;
       const secs = det ? (parseInt(String(det.retryDelay), 10) || (r.status === 503 ? 15 : 60)) : (r.status === 503 ? 15 : 60);
-      slot.deadUntil = Date.now() + Math.min(Math.max(secs, 15), 3600) * 1000;
-      console.error('gemini key cooldown', r.status, 'for', secs + 's');
-      if (liveKeys().length) return callGemini(system, history, attach, useSearch, modelName, opts);
+      slot.deadUntilByModel[activeModel] = Date.now() + Math.min(Math.max(secs, 15), 3600) * 1000;
+      console.error('gemini key cooldown', r.status, activeModel, 'for', secs + 's');
+      if (liveKeys(activeModel).length) return callGemini(system, history, attach, useSearch, modelName, opts);
       const e2 = new Error(r.status === 429 ? 'كل مفاتيح جوجل خلصت حصتها دلوقتي' : 'خدمة جوجل مزدحمة مؤقتاً (503)');
       e2.status = r.status;
       throw e2;
@@ -394,7 +396,16 @@ async function callChat(system, history, attach, useSearch, tag, modelOverride) 
         return out;
       }
     } catch (e) {
-      if (e.status === 429) geminiChatBlockedUntil = Date.now() + 90 * 1000;
+      if (e.status === 429 || e.status === 503 || e.message === 'NO_KEY') {
+        try {
+          const altModel = 'gemini-3.5-flash-lite';
+          const altOut = await callGemini(system, history, attach, false, altModel);
+          lastModelUsed = altModel;
+          console.log('chat provider: gemini fallback', altModel, tag || '');
+          return altOut;
+        } catch (_) {}
+        if (e.status === 429) geminiChatBlockedUntil = Date.now() + 90 * 1000;
+      }
       console.error('chat provider: gemini failed', e.status || '', e.message, tag || '');
       if (!canFallback) throw e;
       const out = await callOpenRouter(system, history, OPENROUTER_MODEL);
@@ -2778,22 +2789,9 @@ async function tgApi(method, payload) {
   if (!r.ok) console.error('tg', method, r.status, await r.text().catch(() => ''));
   return r;
 }
+const { getMainMenuMarkup } = require('./src/telegram-menu');
 const MENU_BTN = { inline_keyboard: [[{ text: '☰ القائمة', callback_data: 'act:menu' }]] };
-const MENU_KB = {
-  inline_keyboard: [
-    [{ text: '💬 دردشة', callback_data: 'act:chat' }, { text: '🔎 ابحث', callback_data: 'act:search' }],
-    [{ text: '🧠 بحث معمّق', callback_data: 'act:research' }, { text: '🌐 ترجم', callback_data: 'act:translate' }],
-    [{ text: '🎨 ارسم صورة', callback_data: 'act:image' }, { text: '✏️ عدّل صورة', callback_data: 'act:edit' }],
-    [{ text: '🖼 حلّل صورة', callback_data: 'act:analyze' }, { text: '📄 حلّل ملف', callback_data: 'act:files' }],
-    [{ text: '🎬 فيديو (Flow)', callback_data: 'act:video' }, { text: '🎧 تفريغ صوتي', callback_data: 'act:audio' }],
-    [{ text: '🤖 الموديلات', callback_data: 'act:models' }, { text: '🧠 جيمناي برو', callback_data: 'act:gemini' }],
-    [{ text: '🧩 هندسة عكسية', callback_data: 'agent:re' }, { text: '🧑‍💻 المساعدين', callback_data: 'act:agents' }],
-    [{ text: '📎 ارفع APK', callback_data: 'act:apk' }],
-    [{ text: '📌 اللي فاكره', callback_data: 'act:memory' }, { text: '🔊 رد صوتي', callback_data: 'act:voice' }],
-    [{ text: '🆕 محادثة جديدة', callback_data: 'act:new' }],
-    [{ text: '❓ مساعدة', callback_data: 'act:help' }],
-  ],
-};
+const MENU_KB = getMainMenuMarkup();
 const KB_CLEARED = new Set();
 async function tgSendMenuInline(chatId) {
   const cid = String(chatId);
@@ -4374,6 +4372,29 @@ app.post('/tg-webhook', (req, res) => {
       if (data === 'more' || data === 'menu' || data.startsWith('act:')) {
         return withTimeout(tgAction(cid, data.startsWith('act:') ? data.slice(4) : 'menu'), 25000, 'action');
       }
+      if (data.startsWith('menu:')) {
+        const key = data.slice(5);
+        const map = {
+          chat: 'chat', search: 'search', deep_research: 'research', translate: 'translate',
+          gen_image: 'image', edit_image: 'edit', analyze_image: 'analyze', analyze_file: 'files',
+          flow_video: 'flow', gemini_pro: 'gemini', models: 'models', assistants: 'agents',
+          files: 'files', settings: 'memory', help: 'help',
+        };
+        if (map[key]) return withTimeout(tgAction(cid, map[key]), 25000, 'menu action');
+        if (key === 'instinct_status') {
+          const st = await v2.instinct.getDeviceStatus(cid);
+          return tgSend(cid, st.connected ? `🟢 Instinct متصل: ${st.device.device_name} (${st.device.os_version})` : `🔴 Instinct غير متصل (${st.reason || 'لا يوجد Heartbeat حديث'})`);
+        }
+        if (key === 'projects') {
+          const ps = await v2.projects.listProjects(cid);
+          return tgSend(cid, ps.length ? '📂 مشاريعك:\n' + ps.map(p => `• ${p.name} (${p.status})`).join('\n') : 'لا توجد مشاريع بعد. استخدم /newproject لإنشاء مشروع.');
+        }
+        if (key === 'tasks_active' || key === 'tasks_history') {
+          const ts = await v2.tasks.listByChat(cid, 10);
+          return tgSend(cid, ts.length ? '📋 سجل المهام:\n' + ts.map(t => `• #${t.id} [${t.status}] ${t.description}`).join('\n') : 'لا توجد مهام مسجلة حتى الآن.');
+        }
+        if (key === 'outputs') return tgSend(cid, '📦 الملفات الناتجة من المهام بتتبعتلك هنا مباشرة فور اكتمال كل مهمة.');
+      }
       if (await withTimeout(flowHooks.callback(cid, data), 20000, 'flow cb')) return;
       if (data.startsWith('cuok:') || data.startsWith('cuno:')) {
         const yes = data.startsWith('cuok:');
@@ -4535,7 +4556,16 @@ app.post('/tg-webhook', (req, res) => {
   })().catch(e => console.error('tg', e));
 });
 async function setupTelegramWebhook() {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const token = process.env.TELEGRAM_BOT_TOKEN || process.env.TG_TOKEN;
+  if (process.env.TG_POLLING === '1' && token) {
+    const { startTelegramPolling } = require('./src/tg-polling');
+    startTelegramPolling({
+      token,
+      secretToken: process.env.TG_WEBHOOK_SECRET || process.env.TG_SECRET || TG_SECRET,
+      localPort: Number(process.env.PORT || 3000),
+    });
+    return;
+  }
   const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
   if (!token || !baseUrl) return;
   try {
