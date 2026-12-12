@@ -4756,7 +4756,7 @@ app.post('/tg-webhook', async (req, res) => {
   })().catch(e => console.error('tg', e));
   if (process.env.VERCEL) { await msgJob; res.sendStatus(200); }
 });
-async function setupTelegramWebhook() {
+async function setupTelegramWebhook(explicitBaseUrl) {
   const token = process.env.TELEGRAM_BOT_TOKEN || process.env.TG_TOKEN;
   if (!process.env.VERCEL && process.env.TG_POLLING === '1' && token) {
     const { startTelegramPolling } = require('./src/tg-polling');
@@ -4767,7 +4767,7 @@ async function setupTelegramWebhook() {
     });
     return;
   }
-  const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + process.env.VERCEL_PROJECT_PRODUCTION_URL : '')).replace(/\/+$/, '');
+  const baseUrl = (explicitBaseUrl || process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + process.env.VERCEL_PROJECT_PRODUCTION_URL : '')).replace(/\/+$/, '');
   if (!token || !baseUrl) return;
   try {
     const whInfo = async () => {
@@ -4819,8 +4819,9 @@ async function setupTelegramWebhook() {
 app.post('/api/v2/telegram/ensure-webhook', async (req, res) => {
   try {
     await dbReady;
-    await setupTelegramWebhook();
-    res.json({ ok: true });
+    const hostUrl = req.get('host') ? `https://${req.get('host')}` : '';
+    await setupTelegramWebhook(hostUrl);
+    res.json({ ok: true, hostUrl });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 app.get('/healthz', (req, res) => res.send('ok ' + (process.env.RENDER_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || 'dev')));
