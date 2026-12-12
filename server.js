@@ -4520,18 +4520,18 @@ if(process.env.PUBLIC_LOOKUP_ENABLED==='1') {
   setInterval(purge,60*60*1000).unref();
 }
 
-app.post('/tg-webhook', (req, res) => {
+app.post('/tg-webhook', async (req, res) => {
   const secOk = req.headers['x-telegram-bot-api-secret-token'] === TG_SECRET;
   const kind = req.body && (req.body.callback_query ? ('cb:' + String(req.body.callback_query.data || '').slice(0, 24)) : (req.body.message ? 'msg' : Object.keys(req.body || {}).join(',')));
   console.log('tg in', secOk ? 'ok' : 'badauth', kind);
   if (!secOk) return res.sendStatus(403);
-  res.sendStatus(200);
+  if (!process.env.VERCEL) res.sendStatus(200);
   const cb = req.body && req.body.callback_query;
   if (cb && cb.message && cb.message.chat) {
     const cid = String(cb.message.chat.id), data = cb.data || '';
     // stop the button spinner first, never behind DB work
     tgApi('answerCallbackQuery', { callback_query_id: cb.id }).catch(e => console.error('tg cb answer', e.message));
-    (async () => {
+    const cbJob = (async () => {
       console.log('tg cb', cid, JSON.stringify(data).slice(0, 40));
       await withTimeout(dbReady, 8000, 'db');
       if (data === 'more' || data === 'menu' || data.startsWith('act:')) {
@@ -4642,17 +4642,18 @@ app.post('/tg-webhook', (req, res) => {
       console.error('tg cb fail', cid, JSON.stringify(data).slice(0, 30), e.message);
       try { await tgSend(cid, 'معلش، الزرار «' + String(data).slice(0, 24) + '» مردش: ' + String(e.message).slice(0, 120) + '\nابعت /start لو عايز القائمة تاني.'); } catch (e2) { console.error('tg cb notify', e2.message); }
     });
+    if (process.env.VERCEL) { await cbJob; res.sendStatus(200); }
     return;
   }
   const m = req.body && req.body.message;
-  if (!m || !m.chat) return;
+  if (!m || !m.chat) { if (process.env.VERCEL) res.sendStatus(200); return; }
   const fullName = [m.from && m.from.first_name, m.from && m.from.last_name].filter(Boolean).join(' ');
   const bestPhoto = Array.isArray(m.photo) && m.photo.length ? m.photo[m.photo.length - 1] : null;
   const voiceFile = m.voice || m.audio;
   const docFile = m.document && m.document.mime_type && (m.document.mime_type === 'application/pdf' || m.document.mime_type.startsWith('image/')) ? m.document : null;
   const docAny = m.document || null;
   const apkDoc = docAny && ((/\.apk$/i.test(docAny.file_name || '')) || /android\.package-archive/i.test(docAny.mime_type || '')) ? docAny : null;
-  (async () => {
+  const msgJob = (async () => {
     await dbReady;
     const domainLookup=parsePublicLookup(m.text);
     if(domainLookup) {
@@ -4753,10 +4754,11 @@ app.post('/tg-webhook', (req, res) => {
       sendVoice: tgSendVoice,
     });
   })().catch(e => console.error('tg', e));
+  if (process.env.VERCEL) { await msgJob; res.sendStatus(200); }
 });
 async function setupTelegramWebhook() {
   const token = process.env.TELEGRAM_BOT_TOKEN || process.env.TG_TOKEN;
-  if (process.env.TG_POLLING === '1' && token) {
+  if (!process.env.VERCEL && process.env.TG_POLLING === '1' && token) {
     const { startTelegramPolling } = require('./src/tg-polling');
     startTelegramPolling({
       token,
@@ -4765,7 +4767,7 @@ async function setupTelegramWebhook() {
     });
     return;
   }
-  const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+  const baseUrl = (process.env.TG_WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + process.env.VERCEL_PROJECT_PRODUCTION_URL : '')).replace(/\/+$/, '');
   if (!token || !baseUrl) return;
   try {
     const whInfo = async () => {
@@ -4814,6 +4816,13 @@ async function setupTelegramWebhook() {
     console.log('tg setChatMenuButton', r3.status, await r3.text().catch(() => ''));
   } catch (e) { console.error('tg setWebhook err', e.message); }
 }
+app.post('/api/v2/telegram/ensure-webhook', async (req, res) => {
+  try {
+    await dbReady;
+    await setupTelegramWebhook();
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
 app.get('/healthz', (req, res) => res.send('ok ' + (process.env.RENDER_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || 'dev')));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 if (!process.env.VERCEL) {
