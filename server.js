@@ -173,7 +173,7 @@ app.delete('/api/conversations/:id', auth, wrap(async (req, res) => {
 const GEMINI_KEYS = String((process.env.GEMINI_KEYS || '') + ',' + (process.env.GEMINI_API_KEY || '')).split(/[,\s]+/).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
 const KEY_STATE = GEMINI_KEYS.map(k => ({ key: k, deadUntil: 0, hits: 0 }));
 let lastKeyUsed = '';
-function keyLabel(k) { return k ? (k.slice(0, 6) + '…' + k.slice(-4)) : 'none'; }
+function keyLabel() { return '[redacted]'; }
 function liveKeys() { const now = Date.now(); return KEY_STATE.filter(x => x.deadUntil <= now); }
 function nextKey() { const live = liveKeys(); if (!live.length) return null; live.sort((a, b) => a.hits - b.hits); return live[0]; }
 
@@ -195,18 +195,19 @@ async function callGemini(system, history, attach, useSearch, modelName, opts) {
   if (useSearch) body.tools = [{ google_search: {} }];
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName || MODEL}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
+    signal: AbortSignal.timeout(45000),
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok && useSearch) return callGemini(system, history, attach, false, modelName);
+  if (!r.ok && useSearch && r.status !== 429 && r.status < 500) return callGemini(system, history, attach, false, modelName, opts);
   if (!r.ok) {
-    if (r.status === 429) {
+    if (r.status === 429 || r.status === 503) {
       const det = (j && j.error && Array.isArray(j.error.details)) ? j.error.details.find(d => d && d.retryDelay) : null;
-      const secs = det ? (parseInt(String(det.retryDelay), 10) || 60) : 60;
-      slot.deadUntil = Date.now() + Math.min(Math.max(secs, 30), 3600) * 1000;
-      console.error('gemini key exhausted', keyLabel(slot.key), 'for', secs + 's');
+      const secs = det ? (parseInt(String(det.retryDelay), 10) || (r.status === 503 ? 15 : 60)) : (r.status === 503 ? 15 : 60);
+      slot.deadUntil = Date.now() + Math.min(Math.max(secs, 15), 3600) * 1000;
+      console.error('gemini key cooldown', r.status, 'for', secs + 's');
       if (liveKeys().length) return callGemini(system, history, attach, useSearch, modelName, opts);
-      const e2 = new Error('كل مفاتيح جوجل خلصت حصتها دلوقتي');
-      e2.status = 429;
+      const e2 = new Error(r.status === 429 ? 'كل مفاتيح جوجل خلصت حصتها دلوقتي' : 'خدمة جوجل مزدحمة مؤقتاً (503)');
+      e2.status = r.status;
       throw e2;
     }
     const e = new Error((j.error && j.error.message) || 'gemini error');
@@ -2678,7 +2679,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     return send(uid, e.status === 429 ? 'جوجل وصل حده المسموح دلوقتي، ومش هرد بموديل أضعف. جرب بعد شوية.' : 'جوجل مشغول دلوقتي ومش هرد بموديل أضعف عشان ما أقولش حاجة مش حقيقية. جرب تاني بعد لحظة.');
   }
   if (modelNote) reply = modelNote + reply;
-  if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL) + (lastKeyUsed ? ' — مفتاح ' + lastKeyUsed : '');
+  if (channel === 'tg' && reply) reply = reply + '\n\nالموديل: ' + (lastModelUsed || MODEL);
   if (reply && degenScore(reply) >= 6) {
     console.log('degen detected', uid, degenScore(reply), reply.length);
     try {
@@ -4102,6 +4103,9 @@ function apkRefuseCode(cid, reason) {
 const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, makeImage });
 const projects = require('./projects')(pool);
 const agentBridge = require('./agent')(app, { pool, tgSend, cuStep });
+const { createV2Router } = require('./src/v2-routes');
+const v2 = createV2Router({ pool, adminToken: process.env.ADMIN_TOKEN || '', env: process.env });
+app.use('/api/v2', v2.router);
 // Fixed, read-only public domain lookup commands. No model or command interpreter.
 const lookupNet = require('node:net');
 const lookupUrl = require('node:url');
@@ -4456,7 +4460,12 @@ app.post('/tg-webhook', (req, res) => {
       let pend = st.pending || '';
       const apkFail = (tag) => (e) => { console.error(tag, cidS, e.message); return tgSend(cidS, 'حصلت مشكلة: ' + String(e.message).slice(0, 200)); };
       if (docAny && pend === 'putfile') {
-        const buf = await tgDownloadFile(docAny.file_id, docAny.mime_type || 'application/octet-stream');
+        const dl = await tgDownloadFile(docAny.file_id, docAny.mime_type || 'application/octet-stream');
+        const buf = dl && dl.data ? Buffer.from(dl.data, 'base64') : null;
+        if (!buf) {
+          await pool.query("UPDATE tg_users SET pending=NULL WHERE chat_id=$1", [cidS]);
+          return tgSend(cidS, 'تعذر تحميل الملف (تأكد أنه أقل من 8 ميجابايت).');
+        }
         const acc = await agentBridge.acceptFile(cidS, docAny.file_name || 'file.bin', buf);
         await pool.query("UPDATE tg_users SET pending=NULL WHERE chat_id=$1", [cidS]);
         if (acc.error) return tgSend(cidS, 'الوكيل مش متصل، الملف ماتبعتش.');

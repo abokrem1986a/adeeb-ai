@@ -46,14 +46,9 @@ module.exports = function registerAgent(app, deps) {
   }
   async function online(chatId) {
     await ready;
-    if (chatId) {
-      const b = await pool.query("SELECT id,machine,version,last_seen FROM agents WHERE owner_chat=$1 AND last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1", [String(chatId)]);
-      if (b.rows[0]) return b.rows[0];
-      const bound = await pool.query('SELECT id,machine,version,last_seen FROM agents WHERE owner_chat=$1 ORDER BY last_seen DESC NULLS LAST LIMIT 1', [String(chatId)]);
-      if (bound.rows[0]) return bound.rows[0];
-    }
-    const r = await pool.query("SELECT id,machine,version,last_seen FROM agents WHERE last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1");
-    return r.rows[0] || null;
+    if (!chatId) return null;
+    const b = await pool.query("SELECT id,machine,version,last_seen FROM agents WHERE owner_chat=$1 AND last_seen > now() - interval '45 seconds' ORDER BY last_seen DESC LIMIT 1", [String(chatId)]);
+    return b.rows[0] || null;
   }
   async function list() {
     await ready;
@@ -121,7 +116,9 @@ module.exports = function registerAgent(app, deps) {
   app.post('/api/agent/result', async (req, res) => {
     const a = await auth(req); if (!a) return res.status(401).json({ error: 'bad token' });
     const { id, stdout, stderr, exit_code, hostname } = req.body || {};
-    const r = await pool.query("UPDATE agent_tasks SET status='done', stdout=$2, stderr=$3, exit_code=$4, finished_at=now() WHERE id=$1 AND agent_id=$5 RETURNING chat_id,command", [Number(id), String(stdout || '').slice(0, 8000), String(stderr || '').slice(0, 8000), Number(exit_code || 0), a.id]);
+    const code = (exit_code === undefined || exit_code === null) ? 1 : Number(exit_code);
+    const st = code === 0 ? 'done' : 'failed';
+    const r = await pool.query("UPDATE agent_tasks SET status=$6, stdout=$2, stderr=$3, exit_code=$4, finished_at=now() WHERE id=$1 AND agent_id=$5 RETURNING chat_id,command", [Number(id), String(stdout || '').slice(0, 8000), String(stderr || '').slice(0, 8000), code, a.id, st]);
     if (!r.rows.length) return res.json({ ok: false });
     const t = r.rows[0];
     const body = 'الأمر: ' + t.command + '\nالجهاز: ' + String(hostname || a.machine || 'غير معروف').slice(0, 60) + '\nالنتيجة: ' + (Number(exit_code) === 0 ? 'نجح' : 'فشل (' + exit_code + ')') + '\n\n' + (String(stdout || '').slice(0, 1500) || '(مفيش مخرج)') + (String(stderr || '').trim() ? '\n\nأخطاء:\n' + String(stderr).slice(0, 800) : '');

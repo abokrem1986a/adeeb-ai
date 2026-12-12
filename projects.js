@@ -23,12 +23,12 @@ module.exports = function registerProjects(pool) {
   }
   async function active(chatId) {
     await ready;
-    const r = await pool.query('SELECT id,name,status FROM projects ORDER BY updated_at DESC LIMIT 1');
+    const r = await pool.query('SELECT id,name,status FROM projects WHERE chat_id=$1 ORDER BY updated_at DESC LIMIT 1', [String(chatId)]);
     return r.rows[0] || null;
   }
   async function byName(chatId, name) {
     await ready;
-    const r = await pool.query('SELECT id,name,status FROM projects WHERE name=$1 LIMIT 1', [String(name)]);
+    const r = await pool.query('SELECT id,name,status FROM projects WHERE chat_id=$1 AND name=$2 LIMIT 1', [String(chatId), String(name)]);
     return r.rows[0] || null;
   }
   async function touch(id) { await pool.query('UPDATE projects SET updated_at=now() WHERE id=$1', [id]); }
