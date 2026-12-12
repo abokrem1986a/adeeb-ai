@@ -158,6 +158,17 @@ class InstinctLocalAgent {
           const bin = action.type === 'run_python' ? 'python' : process.execPath;
           return await this._execSafe(bin, [target, ...(Array.isArray(action.args) ? action.args.map(String) : [])]);
         }
+        case 'run_python_inline': {
+          const tmpDir = this.resolveWorkspacePath('.tmp');
+          fs.mkdirSync(tmpDir, { recursive: true });
+          const scriptPath = path.join(tmpDir, `inline_${Date.now()}.py`);
+          fs.writeFileSync(scriptPath, String(action.code || ''), 'utf8');
+          try {
+            return await this._execSafe('python', [scriptPath]);
+          } finally {
+            try { fs.unlinkSync(scriptPath); } catch {}
+          }
+        }
         case 'build_exe': {
           const target = this.resolveWorkspacePath(action.path);
           if (action.code) {

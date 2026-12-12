@@ -14,6 +14,7 @@ const EXECUTIVE_TOOLS_DOC = `
 8. read_file / write_file: قراءة أو إنشاء ملف داخل G:\\AdeebWorkspace.
 9. build_exe: برمجة تطبيق Python Tkinter كامل وتصديره EXE في G:\\AdeebWorkspace\\exports\\. {"type":"build_exe","path":"slug/main.py","name":"slug","code":"..."}
 10. upload_file: إرسال ملف من الجهاز إلى تيليجرام. {"type":"upload_file","path":"..."}
+11. run_python_inline: تنفيذ كود Python مباشرة داخل G:\\AdeebWorkspace (مثلاً إنشاء ملف Excel عبر openpyxl أو Word عبر python-docx). {"type":"run_python_inline","code":"..."}
 `.trim();
 
 /**
@@ -29,6 +30,7 @@ async function planExecutiveAction({ text, historyText = '', deviceConnected = f
     `طلب المستخدم الآن:\n${text}`,
     'قواعد صارمة:',
     '- إذا كان الطلب فتح موقع أو بحث في المتصفح: مرر الرابط في `launch_app` مثل `{"type":"launch_app","app":"chrome","args":["https://www.google.com/search?q=..."]}` أو استخدم `web_automate` لقراءة المحتوى وأخذ لقطة شاشة.',
+    '- قاعدة مهمة لـ Excel وWord: لو طلب المستخدم كتابة أسماء/بيانات/جداول في Excel أو Word، ممنوع استخدام gui_interact type (لأن Excel قد يكون على الشاشة الرئيسية بدون خلية مفتوحة). بدلاً من ذلك: الخطوة 1 استخدم run_python_inline لإنشاء ملف .xlsx حقيقي عبر openpyxl (أو .docx عبر python-docx) داخل G:\\AdeebWorkspace\\، والخطوة 2 استخدم launch_app لفتح الملف الناتج مباشرة في Excel/Word!',
     '- إذا كان الطلب دردشة عامة أو سؤال معرفي أو شرح أو ترجمة: أرجع {"mode":"chat"}.',
     '- إذا كان الطلب يتطلب فعلاً على الكمبيوتر أو فتح موقع/برنامج أو تسجيل بيانات في فورم أو فحص نوافذ أو إدارة ملفات أو بناء برنامج: أرجع {"mode":"execute","needsApproval":true|false,"approvalReason":"...","summary":"ملخص الخطة","steps":[{"description":"...","action":{...}}]}.',
     '- ضع needsApproval=true فقط عند الحذف (delete)، أو إرسال/تسجيل بيانات حساسة في نموذج ويب (click على submit/register/send)، أو أوامر النظام الخطرة.',
