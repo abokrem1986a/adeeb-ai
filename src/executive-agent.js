@@ -27,6 +27,7 @@ async function planExecutiveAction({ text, historyText = '', deviceConnected = f
     historyText ? `سياق مختصر:\n${historyText}` : '',
     `طلب المستخدم الآن:\n${text}`,
     'قواعد صارمة:',
+    '- إذا كان الطلب فتح موقع أو بحث في المتصفح: مرر الرابط في `launch_app` مثل `{"type":"launch_app","app":"chrome","args":["https://www.google.com/search?q=..."]}` أو استخدم `web_automate` لقراءة المحتوى وأخذ لقطة شاشة.',
     '- إذا كان الطلب دردشة عامة أو سؤال معرفي أو شرح أو ترجمة: أرجع {"mode":"chat"}.',
     '- إذا كان الطلب يتطلب فعلاً على الكمبيوتر أو فتح موقع/برنامج أو تسجيل بيانات في فورم أو فحص نوافذ أو إدارة ملفات أو بناء برنامج: أرجع {"mode":"execute","needsApproval":true|false,"approvalReason":"...","summary":"ملخص الخطة","steps":[{"description":"...","action":{...}}]}.',
     '- ضع needsApproval=true فقط عند الحذف (delete)، أو إرسال/تسجيل بيانات حساسة في نموذج ويب (click على submit/register/send)، أو أوامر النظام الخطرة.',

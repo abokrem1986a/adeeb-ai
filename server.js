@@ -2745,24 +2745,30 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         if (!agentOnlineNow || !agentOnlineNow.device_id) {
           return send(uid, `🔴 الخطة جاهزة (${execPlan.summary || text.slice(0, 80)})، لكن وكيل Instinct غير متصل بجهازك حالياً.`);
         }
-        const firstStep = execPlan.steps[0];
-        const created = await v2.tasks.createTask({
-          chatId: String(uid),
-          deviceId: agentOnlineNow.device_id,
-          executionTarget: 'local_agent',
-          description: firstStep.description || execPlan.summary || text.slice(0, 100),
-          commandPayload: JSON.stringify(firstStep.action),
-          forceApproval: Boolean(execPlan.needsApproval),
-        });
-        if (created.task.status === 'Awaiting Approval') {
+        const stepsToRun = execPlan.steps.slice(0, 5);
+        const createdIds = [];
+        for (const step of stepsToRun) {
+          const created = await v2.tasks.createTask({
+            chatId: String(uid),
+            deviceId: agentOnlineNow.device_id,
+            executionTarget: 'local_agent',
+            description: step.description || execPlan.summary || text.slice(0, 100),
+            commandPayload: JSON.stringify(step.action),
+            forceApproval: Boolean(execPlan.needsApproval),
+          });
+          createdIds.push(created.task);
+        }
+        const firstTask = createdIds[0];
+        if (firstTask && firstTask.status === 'Awaiting Approval') {
           await tgApi('sendMessage', {
             chat_id: uid,
-            text: `⚠️ المهمة #${created.task.id} تحتاج موافقتك قبل التنفيذ:\n${created.task.description}\nالسبب: ${execPlan.approvalReason || created.task.approval_reason || 'عملية حساسة'}`,
-            reply_markup: { inline_keyboard: [[{ text: '✅ موافق على التنفيذ', callback_data: `v2ok:${created.task.id}` }, { text: '❌ إلغاء', callback_data: `v2no:${created.task.id}` }]] },
+            text: `⚠️ المهمة #${firstTask.id} تحتاج موافقتك قبل التنفيذ:\n${firstTask.description}\nالسبب: ${execPlan.approvalReason || firstTask.approval_reason || 'عملية حساسة'}`,
+            reply_markup: { inline_keyboard: [[{ text: '✅ موافق على التنفيذ', callback_data: `v2ok:${firstTask.id}` }, { text: '❌ إلغاء', callback_data: `v2no:${firstTask.id}` }]] },
           });
           return;
         }
-        return send(uid, `🧠 تم التخطيط عبر Gemini 4 Hydrogen وإرسال التنفيذ على ${agentOnlineNow.device_name}:\n• المهمة #${created.task.id}: ${created.task.description}\nستصلك النتيجة الفعلية فور الانتهاء.`);
+        const lines = createdIds.map(t => `• المهمة #${t.id}: ${t.description}`).join('\n');
+        return send(uid, `🧠 تم التخطيط عبر Gemini 4 Hydrogen وإرسال ${createdIds.length} خطوة للتنفيذ على ${agentOnlineNow.device_name}:\n${lines}\nستصلك النتائج الفعلية فور الانتهاء.`);
       }
     } catch (e) { console.log('execPlan skip', String(e.message || e).slice(0, 90)); }
   }

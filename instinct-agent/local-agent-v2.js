@@ -342,16 +342,20 @@ class InstinctLocalAgent {
             const launcher = path.join(path.dirname(exePath), 'blender-launcher.exe');
             if (fs.existsSync(launcher)) exePath = launcher;
           }
-          const args = Array.isArray(action.args) ? action.args.map(String) : [];
+          const args = Array.isArray(action.args) ? action.args.map(String).filter(Boolean) : [];
           // Launch via Start-Process -WindowStyle Normal so Windows shows the GUI window visibly on Desktop
           await new Promise((resolve) => {
+            const psCmd = args.length
+              ? '$a = ($env:ADEEB_LAUNCH_ARGS | ConvertFrom-Json); Start-Process -FilePath $env:ADEEB_LAUNCH_EXE -ArgumentList $a -WorkingDirectory $env:ADEEB_LAUNCH_CWD -WindowStyle Normal'
+              : 'Start-Process -FilePath $env:ADEEB_LAUNCH_EXE -WorkingDirectory $env:ADEEB_LAUNCH_CWD -WindowStyle Normal';
             execFile(
               'powershell.exe',
-              ['-NoProfile', '-Command', 'Start-Process -FilePath $env:ADEEB_LAUNCH_EXE -WorkingDirectory $env:ADEEB_LAUNCH_CWD -WindowStyle Normal'],
+              ['-NoProfile', '-Command', psCmd],
               {
                 env: {
                   ...process.env,
                   ADEEB_LAUNCH_EXE: exePath,
+                  ADEEB_LAUNCH_ARGS: JSON.stringify(args),
                   ADEEB_LAUNCH_CWD: path.dirname(exePath) === '.' ? this.realWorkspace : path.dirname(exePath),
                 },
                 windowsHide: true,
