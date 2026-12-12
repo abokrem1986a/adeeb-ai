@@ -4138,7 +4138,16 @@ const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, mak
 const projects = require('./projects')(pool);
 const agentBridge = require('./agent')(app, { pool, tgSend, cuStep });
 const { createV2Router } = require('./src/v2-routes');
-const v2 = createV2Router({ pool, adminToken: process.env.ADMIN_TOKEN || '', env: process.env });
+const v2 = createV2Router({
+  pool,
+  adminToken: process.env.ADMIN_TOKEN || '',
+  env: process.env,
+  onTaskCompleted: async (task) => {
+    const icon = task.status === 'Completed' ? '✅' : '❌';
+    const msg = `${icon} مهمة #${task.id} (${task.status} | Exit: ${task.exit_code})\nالأمر: ${task.description}\n\n${task.output ? 'المخرجات:\n' + String(task.output).slice(0, 2000) : ''}${task.error ? '\nأخطاء:\n' + String(task.error).slice(0, 800) : ''}`.trim();
+    await tgSend(task.chat_id, msg);
+  },
+});
 app.use('/api/v2', v2.router);
 // Fixed, read-only public domain lookup commands. No model or command interpreter.
 const lookupNet = require('node:net');

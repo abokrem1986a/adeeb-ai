@@ -16,7 +16,7 @@ const { verifyExecution } = require('./self-verify');
 const { reviewCodeFiles } = require('./code-review');
 const { CustomAssistantManager } = require('./custom-assistants');
 
-function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '', env = process.env } = {}) {
+function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '', env = process.env, onTaskCompleted = null } = {}) {
   const router = express.Router();
   const tasks = new TaskManager(pool);
   const instinct = new InstinctBridge(pool, tasks);
@@ -72,6 +72,9 @@ function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '
     const { taskId, exitCode, output, error, resultFiles } = req.body || {};
     const done = await tasks.completeTask(taskId, { exitCode, output, error, resultFiles });
     if (!done) return res.status(404).json({ ok: false, error: 'Task not found' });
+    if (typeof onTaskCompleted === 'function') {
+      Promise.resolve(onTaskCompleted(done)).catch(e => console.error('onTaskCompleted', e.message));
+    }
     res.json({ ok: true, task: done });
   });
 
