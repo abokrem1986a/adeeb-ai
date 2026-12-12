@@ -338,15 +338,29 @@ class InstinctLocalAgent {
             exePath = this.resolveAuthorizedPath(rawApp);
             if (!fs.existsSync(exePath)) return { exitCode: 1, output: '', error: `البرنامج غير موجود: ${rawApp}`, resultFiles: [] };
           }
-          if (exePath.toLowerCase().endsWith('.lnk')) {
-            const child = spawn('explorer.exe', [exePath], { detached: true, stdio: 'ignore', shell: false });
-            child.unref();
-            return { exitCode: 0, output: `تم تشغيل البرنامج بنجاح عبر الاختصار: ${exePath}`, error: '', resultFiles: [] };
+          if (exePath.toLowerCase().endsWith('blender.exe')) {
+            const launcher = path.join(path.dirname(exePath), 'blender-launcher.exe');
+            if (fs.existsSync(launcher)) exePath = launcher;
           }
           const args = Array.isArray(action.args) ? action.args.map(String) : [];
-          const child = spawn(exePath, args, { detached: true, stdio: 'ignore', shell: false, cwd: path.dirname(exePath) === '.' ? this.realWorkspace : path.dirname(exePath) });
-          child.unref();
-          return { exitCode: 0, output: `تم تشغيل البرنامج بنجاح: ${exePath}`, error: '', resultFiles: [] };
+          // Launch via Start-Process -WindowStyle Normal so Windows shows the GUI window visibly on Desktop
+          await new Promise((resolve) => {
+            execFile(
+              'powershell.exe',
+              ['-NoProfile', '-Command', 'Start-Process -FilePath $env:ADEEB_LAUNCH_EXE -WorkingDirectory $env:ADEEB_LAUNCH_CWD -WindowStyle Normal'],
+              {
+                env: {
+                  ...process.env,
+                  ADEEB_LAUNCH_EXE: exePath,
+                  ADEEB_LAUNCH_CWD: path.dirname(exePath) === '.' ? this.realWorkspace : path.dirname(exePath),
+                },
+                windowsHide: true,
+                timeout: 15000,
+              },
+              () => resolve()
+            );
+          });
+          return { exitCode: 0, output: `تم فتح البرنامج على الشاشة: ${exePath}`, error: '', resultFiles: [] };
         }
         case 'web_automate':
         case 'gui_interact': {
