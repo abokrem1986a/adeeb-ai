@@ -307,8 +307,41 @@ class InstinctLocalAgent {
             if (found.length) exePath = found.sort().reverse()[0];
           }
           if (!exePath) {
+            // Dynamically search Windows Start Menu shortcuts & Program Files for ANY installed app
+            const searchRoots = [
+              'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs',
+              path.join(process.env.APPDATA || '', 'Microsoft\\Windows\\Start Menu\\Programs'),
+              'C:\\Program Files',
+              'C:\\Program Files (x86)',
+              path.join(process.env.LOCALAPPDATA || '', 'Programs'),
+            ].filter(Boolean);
+            const matches = [];
+            const scanApps = (d, depth) => {
+              if (depth > 3 || matches.length >= 10 || !fs.existsSync(d)) return;
+              let ents = [];
+              try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+              for (const ent of ents) {
+                const p = path.join(d, ent.name);
+                if (ent.isDirectory()) scanApps(p, depth + 1);
+                else {
+                  const n = ent.name.toLowerCase();
+                  if ((n.endsWith('.lnk') || n.endsWith('.exe')) && n.includes(lower) && !n.includes('uninstall') && !n.includes('setup')) {
+                    matches.push(p);
+                  }
+                }
+              }
+            };
+            for (const sr of searchRoots) scanApps(sr, 0);
+            if (matches.length) exePath = matches[0];
+          }
+          if (!exePath) {
             exePath = this.resolveAuthorizedPath(rawApp);
             if (!fs.existsSync(exePath)) return { exitCode: 1, output: '', error: `البرنامج غير موجود: ${rawApp}`, resultFiles: [] };
+          }
+          if (exePath.toLowerCase().endsWith('.lnk')) {
+            const child = spawn('explorer.exe', [exePath], { detached: true, stdio: 'ignore', shell: false });
+            child.unref();
+            return { exitCode: 0, output: `تم تشغيل البرنامج بنجاح عبر الاختصار: ${exePath}`, error: '', resultFiles: [] };
           }
           const args = Array.isArray(action.args) ? action.args.map(String) : [];
           const child = spawn(exePath, args, { detached: true, stdio: 'ignore', shell: false, cwd: path.dirname(exePath) === '.' ? this.realWorkspace : path.dirname(exePath) });
