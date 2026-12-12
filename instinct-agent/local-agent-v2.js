@@ -12,7 +12,7 @@ class InstinctLocalAgent {
   constructor({ serverUrl, token, workspaceDir }) {
     this.serverUrl = String(serverUrl || '').replace(/\/+$/, '');
     this.token = String(token || process.env.INSTINCT_AGENT_TOKEN || '');
-    this.workspaceDir = path.resolve(workspaceDir || path.join(os.homedir(), 'AdeebWorkspace'));
+    this.workspaceDir = path.resolve(workspaceDir || process.env.INSTINCT_WORKSPACE || path.join(os.homedir(), 'AdeebWorkspace'));
     fs.mkdirSync(this.workspaceDir, { recursive: true });
     this.realWorkspace = fs.realpathSync(this.workspaceDir);
     this.running = false;
@@ -211,7 +211,8 @@ if (require.main === module) {
     console.error('INSTINCT_AGENT_TOKEN environment variable is required.');
     process.exit(1);
   }
-  const agent = new InstinctLocalAgent({ serverUrl, token });
+  const workspaceDir = process.env.INSTINCT_WORKSPACE || '';
+  const agent = new InstinctLocalAgent({ serverUrl, token, workspaceDir });
   agent.startLoop();
 }
 
