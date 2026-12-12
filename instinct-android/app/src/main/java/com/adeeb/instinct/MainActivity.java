@@ -39,13 +39,13 @@ public class MainActivity extends Activity {
         root.addView(tvStatus);
 
         etServer = new EditText(this);
-        etServer.setHint("رابط السيرفر (مثال: https://adeeb-ai-mobile.onrender.com)");
-        etServer.setText(prefs.getString("server_url", "https://adeeb-ai-mobile.onrender.com"));
+        etServer.setHint("رابط السيرفر (مثال: https://adeeb-ai.vercel.app)");
+        etServer.setText(prefs.getString("server_url", "https://adeeb-ai.vercel.app"));
         root.addView(etServer);
 
         etChatId = new EditText(this);
         etChatId.setHint("Telegram Chat ID");
-        etChatId.setText(prefs.getString("chat_id", ""));
+        etChatId.setText(prefs.getString("chat_id", "2014466162"));
         root.addView(etChatId);
 
         etToken = new EditText(this);

@@ -115,6 +115,9 @@ function limit(key, max, ms) {
 }
 // --- start listening before the DB is ready (cold starts stay fast), gate only what needs the DB ---
 const dbReady = initDb();
+if (process.env.VERCEL) {
+  app.use((req, res, next) => dbReady.then(() => next()).catch(() => next()));
+}
 function withTimeout(p, ms, label) {
   const t = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout ' + label + ' ' + ms + 'ms')), ms));
   return Promise.race([Promise.resolve(p), t]);
