@@ -82,79 +82,208 @@ def handle_gui(payload: dict) -> dict:
 
 
 def handle_web(payload: dict) -> dict:
-    from selenium import webdriver
-    from selenium.webdriver.common.by import By
+    from playwright.sync_api import sync_playwright
 
     url = str(payload.get("url", "")).strip()
     if not url.startswith(("http://", "https://")):
         return {"ok": False, "error": "رابط غير صالح"}
 
-    driver = None
-    try:
+    keep_session = bool(payload.get("keepSession", False))
+    user_data_dir = str(payload.get("userDataDir", ""))
+    headless = bool(payload.get("headless", False))
+    shot = payload.get("screenshotPath")
+
+    with sync_playwright() as p:
+        browser = None
+        context = None
         try:
-            opts = webdriver.EdgeOptions()
-            opts.add_argument("--start-maximized")
-            driver = webdriver.Edge(options=opts)
-        except Exception:
-            opts = webdriver.ChromeOptions()
-            opts.add_argument("--start-maximized")
-            driver = webdriver.Chrome(options=opts)
+            if keep_session and user_data_dir:
+                Path(user_data_dir).mkdir(parents=True, exist_ok=True)
+                context = p.chromium.launch_persistent_context(
+                    user_data_dir=user_data_dir,
+                    channel="chrome",
+                    headless=headless,
+                )
+                page = context.pages[0] if context.pages else context.new_page()
+            else:
+                try:
+                    browser = p.chromium.launch(channel="chrome", headless=headless)
+                except Exception:
+                    browser = p.chromium.launch(channel="msedge", headless=headless)
+                context = browser.new_context()
+                page = context.new_page()
 
-        driver.set_page_load_timeout(30)
-        driver.get(url)
-        time.sleep(2)
+            popups = []
+            page.on("popup", lambda pop: popups.append(pop.url))
+            page.set_default_timeout(25000)
+            page.goto(url, wait_until="domcontentloaded")
+            page.wait_for_timeout(1200)
 
-        source_lower = (driver.page_source or "").lower()
-        if any(m in source_lower for m in CAPTCHA_MARKERS):
-            shot = payload.get("screenshotPath")
+            content_lower = (page.content() or "").lower()
+            if any(m in content_lower for m in CAPTCHA_MARKERS):
+                if shot:
+                    Path(shot).parent.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=shot)
+                return {
+                    "ok": False,
+                    "blocked": "CAPTCHA_DETECTED",
+                    "error": "تم رصد تحقق بشري/CAPTCHA في الصفحة — توقف الوكيل تلقائياً لكي تكمل التحقق بنفسك.",
+                    "title": page.title(),
+                    "url": page.url,
+                    "screenshot": shot or "",
+                }
+
+            extracted = []
+            for step in payload.get("steps") or []:
+                act = str(step.get("action", ""))
+                sel = str(step.get("selector", ""))
+                val = str(step.get("value", ""))
+                if act == "goto" and val:
+                    page.goto(val, wait_until="domcontentloaded")
+                elif act == "fill" and sel:
+                    page.locator(sel).first.fill(val)
+                elif act == "click" and sel:
+                    page.locator(sel).first.click()
+                    page.wait_for_timeout(1000)
+                elif act == "select" and sel:
+                    page.locator(sel).first.select_option(val)
+                elif act == "extract":
+                    if sel:
+                        texts = page.locator(sel).all_inner_texts()
+                        extracted.append("\n".join(texts[:15])[:2000])
+                    else:
+                        extracted.append(page.inner_text("body")[:2000])
+
             if shot:
                 Path(shot).parent.mkdir(parents=True, exist_ok=True)
-                driver.save_screenshot(shot)
-            return {
-                "ok": False,
-                "blocked": "CAPTCHA_DETECTED",
-                "error": "تم رصد تحقق بشري/CAPTCHA في الصفحة — توقف الوكيل تلقائياً لكي تكمل التحقق بنفسك.",
-                "title": driver.title,
-                "url": driver.current_url,
-                "screenshot": shot or "",
-            }
+                page.screenshot(path=shot)
 
-        extracted = []
-        for step in payload.get("steps") or []:
-            act = str(step.get("action", ""))
-            sel = str(step.get("selector", ""))
-            val = str(step.get("value", ""))
-            if act == "fill" and sel:
-                el = driver.find_element(By.CSS_SELECTOR, sel)
-                el.clear()
-                el.send_keys(val)
-            elif act == "click" and sel:
-                driver.find_element(By.CSS_SELECTOR, sel).click()
-                time.sleep(1.5)
-            elif act == "extract":
-                els = driver.find_elements(By.CSS_SELECTOR, sel) if sel else [driver.find_element(By.TAG_NAME, "body")]
-                extracted.append("\n".join(e.text for e in els[:10])[:2000])
-
-        shot = payload.get("screenshotPath")
-        if shot:
-            Path(shot).parent.mkdir(parents=True, exist_ok=True)
-            driver.save_screenshot(shot)
-
-        body_preview = driver.find_element(By.TAG_NAME, "body").text[:1500]
-        return {
-            "ok": True,
-            "title": driver.title,
-            "url": driver.current_url,
-            "extracted": extracted,
-            "preview": body_preview,
-            "screenshot": shot or "",
-        }
-    finally:
-        if driver is not None:
+            preview = ""
             try:
-                driver.quit()
+                preview = page.inner_text("body")[:1500]
             except Exception:
                 pass
+
+            return {
+                "ok": True,
+                "engine": "playwright",
+                "title": page.title(),
+                "url": page.url,
+                "popups": popups,
+                "extracted": extracted,
+                "preview": preview,
+                "screenshot": shot or "",
+            }
+        finally:
+            try:
+                if context is not None:
+                    context.close()
+                if browser is not None:
+                    browser.close()
+            except Exception:
+                pass
+
+
+def handle_uia(payload: dict) -> dict:
+    """Windows UI Automation via .NET System.Windows.Automation."""
+    import os
+    import subprocess
+
+    op = str(payload.get("op", "inspect"))
+    win_title = str(payload.get("windowTitle", "")).strip()
+    ctrl_name = str(payload.get("controlName", "")).strip()
+    text_val = str(payload.get("text", ""))
+
+    ps_script = r"""
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $op = $env:ADEEB_UIA_OP
+    $winTitle = $env:ADEEB_UIA_WIN
+    $ctrlName = $env:ADEEB_UIA_CTRL
+    $textVal = $env:ADEEB_UIA_TEXT
+
+    $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    $targetWin = $null
+    $winList = @()
+    foreach ($w in $wins) {
+      $n = $w.Current.Name
+      if ($n) { $winList += $n }
+      if ($winTitle -and $n -and ($n.ToLower().Contains($winTitle.ToLower()))) {
+        $targetWin = $w
+        break
+      }
+    }
+    if ($op -eq 'list_windows') {
+      @{ ok=$true; windows=@($winList | Select-Object -First 25) } | ConvertTo-Json -Compress
+      exit 0
+    }
+    if (-not $targetWin) {
+      @{ ok=$false; error="لم يتم العثور على نافذة: $winTitle" } | ConvertTo-Json -Compress
+      exit 1
+    }
+    $allCtrls = $targetWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    if ($op -eq 'inspect') {
+      $items = @()
+      foreach ($c in $allCtrls) {
+        if ($items.Count -ge 40) { break }
+        $cn = $c.Current.Name
+        if ($cn) { $items += @{ name=$cn; type=$c.Current.ControlType.ProgrammaticName; id=$c.Current.AutomationId } }
+      }
+      @{ ok=$true; window=$targetWin.Current.Name; controls=$items } | ConvertTo-Json -Depth 4 -Compress
+      exit 0
+    }
+    $matched = $null
+    foreach ($c in $allCtrls) {
+      if ($c.Current.Name -and $c.Current.Name.ToLower().Contains($ctrlName.ToLower())) { $matched = $c; break }
+      if ($c.Current.AutomationId -and $c.Current.AutomationId.ToLower() -eq $ctrlName.ToLower()) { $matched = $c; break }
+    }
+    if (-not $matched) {
+      @{ ok=$false; error="لم يتم العثور على العنصر: $ctrlName" } | ConvertTo-Json -Compress
+      exit 1
+    }
+    if ($op -eq 'click') {
+      $p = $null
+      if ($matched.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+        $p.Invoke()
+        @{ ok=$true; clicked=$matched.Current.Name } | ConvertTo-Json -Compress
+        exit 0
+      }
+      @{ ok=$false; error="العنصر لا يدعم InvokePattern" } | ConvertTo-Json -Compress
+      exit 1
+    }
+    if ($op -eq 'set_text') {
+      $vp = $null
+      if ($matched.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        $vp.SetValue($textVal)
+        @{ ok=$true; set=$matched.Current.Name } | ConvertTo-Json -Compress
+        exit 0
+      }
+      @{ ok=$false; error="العنصر لا يدعم ValuePattern" } | ConvertTo-Json -Compress
+      exit 1
+    }
+    @{ ok=$false; error="عملية UIA غير معروفة" } | ConvertTo-Json -Compress
+    exit 1
+    """
+    env = os.environ.copy()
+    env["ADEEB_UIA_OP"] = op
+    env["ADEEB_UIA_WIN"] = win_title
+    env["ADEEB_UIA_CTRL"] = ctrl_name
+    env["ADEEB_UIA_TEXT"] = text_val
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        timeout=20,
+    )
+    out = (proc.stdout or "").strip()
+    try:
+        return json.loads(out)
+    except Exception:
+        return {"ok": False, "error": proc.stderr or out or "UIA failed"}
 
 
 def main() -> None:
@@ -164,11 +293,13 @@ def main() -> None:
         print(json.dumps({"ok": False, "error": "missing args"}, ensure_ascii=False))
         sys.exit(1)
     mode = sys.argv[1]
-    payload = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    payload = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8-sig"))
     if mode == "gui":
         res = handle_gui(payload)
     elif mode == "web":
         res = handle_web(payload)
+    elif mode == "uia":
+        res = handle_uia(payload)
     else:
         res = {"ok": False, "error": f"unknown mode {mode}"}
     print(json.dumps(res, ensure_ascii=False))

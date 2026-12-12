@@ -2306,10 +2306,40 @@ function agentRunIntent(text) {
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
-  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu|buildexe)\b/i.test(cmd0)) {
+  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu|buildexe|tasks|task|stop|stopall|auto)\b/i.test(cmd0)) {
     try {
-      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu|buildexe)\b\s*([\s\S]*)$/i);
+      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu|buildexe|tasks|task|stop|stopall|auto)\b\s*([\s\S]*)$/i);
       const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
+      if (v === 'tasks') {
+        const list = autonomy.engine.list(String(userId), 10);
+        if (!list.length) return send(userId, 'لا توجد مهام مسجلة في محرك المهام حالياً.');
+        return send(userId, '📋 مهام AutonomyEngine:\n' + list.map(t => `• ${t.id.slice(0, 8)} [${t.status} ${t.progress}%] ${t.request.slice(0, 60)}`).join('\n'));
+      }
+      if (v === 'task') {
+        const t = autonomy.engine.get(arg, String(userId)) || autonomy.engine.list(String(userId), 50).find(x => x.id.startsWith(arg));
+        if (!t) return send(userId, 'لم يتم العثور على المهمة.');
+        return send(userId, `📌 مهمة ${t.id}\nالحالة: ${t.status} (${t.progress}%)\nالخطوات:\n` + t.plan.map(s => `${s.index + 1}. [${s.status}] ${s.tool}: ${s.reason}`).join('\n'));
+      }
+      if (v === 'stop') {
+        const target = autonomy.engine.get(arg, String(userId)) || autonomy.engine.list(String(userId), 50).find(x => x.id.startsWith(arg));
+        if (!target) return send(userId, 'لم يتم العثور على المهمة.');
+        const c = autonomy.engine.cancel(target.id, String(userId));
+        return send(userId, `🛑 تم إيقاف المهمة ${c.id.slice(0, 8)} (${c.status}).`);
+      }
+      if (v === 'stopall') {
+        autonomy.engine.stopAll();
+        return send(userId, '🛑 تم إرسال إشارة إيقاف فوري لجميع المهام الجارية.');
+      }
+      if (v === 'auto') {
+        if (!arg) return send(userId, 'اكتب المهمة بعد /auto، مثال: /auto افتح كروم وادخل example.com وهات العنوان');
+        await send(userId, '🧠 جاري التخطيط للمهمة عبر AutonomyEngine...');
+        const t = await autonomy.engine.submit({ userId: String(userId), chatId: String(userId), request: arg, planner: autonomy.geminiPlanner });
+        if (t.status === 'queued') {
+          await send(userId, `🚀 تم جدولة المهمة (${t.id.slice(0, 8)}) بـ ${t.plan.length} خطوة، جاري التنفيذ...`);
+          autonomy.engine.run(t.id).catch(e => send(userId, '❌ خطأ أثناء التنفيذ: ' + e.message));
+        }
+        return;
+      }
       if (v === 'addagent') {
         const tok = require('crypto').randomBytes(24).toString('hex');
         const a = await agentBridge.register(arg || 'pc', tok, userId);
@@ -4205,6 +4235,7 @@ const projects = require('./projects')(pool);
 const agentBridge = require('./agent')(app, { pool, tgSend, cuStep });
 const { createV2Router } = require('./src/v2-routes');
 const { planExecutiveAction } = require('./src/executive-agent');
+const { createAutonomyBridge } = require('./src/autonomy-bridge');
 const v2 = createV2Router({
   pool,
   adminToken: process.env.ADMIN_TOKEN || '',
@@ -4231,6 +4262,7 @@ const v2 = createV2Router({
     await tgSend(task.chat_id, msg);
   },
 });
+const autonomy = createAutonomyBridge({ v2, callGemini, tgSend, tgApi });
 app.use('/api/v2', v2.router);
 // Fixed, read-only public domain lookup commands. No model or command interpreter.
 const lookupNet = require('node:net');
@@ -4524,6 +4556,16 @@ app.post('/tg-webhook', (req, res) => {
         if (key === 'outputs') return tgSend(cid, '📦 الملفات الناتجة من المهام بتتبعتلك هنا مباشرة فور اكتمال كل مهمة.');
       }
       if (await withTimeout(flowHooks.callback(cid, data), 20000, 'flow cb')) return;
+      if (data.startsWith('auto_ok:') || data.startsWith('auto_no:')) {
+        const yes = data.startsWith('auto_ok:');
+        const tid = data.slice(8);
+        try {
+          const out = await autonomy.engine.approve(tid, { userId: cid, approved: yes });
+          return tgSend(cid, yes ? `✅ تمت الموافقة على المهمة (${tid.slice(0, 8)})، الحالة: ${out.status}` : `❌ تم إلغاء المهمة (${tid.slice(0, 8)}).`);
+        } catch (e) {
+          return tgSend(cid, 'تعذر تنفيذ الموافقة: ' + String(e.message || e).slice(0, 120));
+        }
+      }
       if (data.startsWith('v2ok:') || data.startsWith('v2no:')) {
         const yes = data.startsWith('v2ok:');
         const tid = Number(data.slice(5));
