@@ -278,20 +278,40 @@ class InstinctLocalAgent {
             chrome: 'chrome.exe',
             cmd: 'cmd.exe',
           };
+          const KNOWN_APP_SEARCH = {
+            blender: { dirs: ['C:\\Program Files\\Blender Foundation'], exe: 'blender.exe' },
+            'بلندر': { dirs: ['C:\\Program Files\\Blender Foundation'], exe: 'blender.exe' },
+            code: { dirs: [path.join(process.env.LOCALAPPDATA || '', 'Programs\\Microsoft VS Code'), 'C:\\Program Files\\Microsoft VS Code'], exe: 'Code.exe' },
+            vscode: { dirs: [path.join(process.env.LOCALAPPDATA || '', 'Programs\\Microsoft VS Code'), 'C:\\Program Files\\Microsoft VS Code'], exe: 'Code.exe' },
+          };
           if (/^https?:\/\//i.test(rawApp)) {
             if (!isSafeExternalUrl(rawApp)) return { exitCode: 4, output: '', error: 'رابط غير مسموح به أمنياً', resultFiles: [] };
             const child = spawn('explorer.exe', [rawApp], { detached: true, stdio: 'ignore', shell: false });
             child.unref();
             return { exitCode: 0, output: `تم فتح الرابط في المتصفح: ${rawApp}`, error: '', resultFiles: [] };
           }
-          const lower = rawApp.toLowerCase();
+          const lower = rawApp.toLowerCase().replace(/\.exe$/i, '');
           let exePath = SAFE_APPS[lower];
+          if (!exePath && KNOWN_APP_SEARCH[lower]) {
+            const spec = KNOWN_APP_SEARCH[lower];
+            const found = [];
+            const findExe = (d, depth) => {
+              if (depth > 3 || !fs.existsSync(d)) return;
+              for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, ent.name);
+                if (ent.isDirectory()) findExe(p, depth + 1);
+                else if (ent.name.toLowerCase() === spec.exe.toLowerCase()) found.push(p);
+              }
+            };
+            for (const d of spec.dirs) findExe(d, 0);
+            if (found.length) exePath = found.sort().reverse()[0];
+          }
           if (!exePath) {
             exePath = this.resolveAuthorizedPath(rawApp);
             if (!fs.existsSync(exePath)) return { exitCode: 1, output: '', error: `البرنامج غير موجود: ${rawApp}`, resultFiles: [] };
           }
           const args = Array.isArray(action.args) ? action.args.map(String) : [];
-          const child = spawn(exePath, args, { detached: true, stdio: 'ignore', shell: false, cwd: this.realWorkspace });
+          const child = spawn(exePath, args, { detached: true, stdio: 'ignore', shell: false, cwd: path.dirname(exePath) === '.' ? this.realWorkspace : path.dirname(exePath) });
           child.unref();
           return { exitCode: 0, output: `تم تشغيل البرنامج بنجاح: ${exePath}`, error: '', resultFiles: [] };
         }

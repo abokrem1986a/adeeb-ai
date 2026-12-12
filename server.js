@@ -2455,61 +2455,28 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         return send(userId, '⚠️ تعذر توليد المشروع تلقائياً: ' + String(e.message || e).slice(0, 140));
       }
     }
-    const cuAsk = cuIntent(cmd1);
-    if (cuAsk) {
-      try {
-        const on = await agentBridge.online();
-        if (!on) return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
-        const q = await agentBridge.queue(userId, '@cu ' + cuAsk, false);
-        if (q.error === 'offline') return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
-        return send(userId, 'ماشي، بشتغل على شاشتك دلوقتي: ' + cuAsk + '\nهبعتلك سكرين شوت والنتيجة أول ما أخلص.');
-      } catch (e) {
-        return send(userId, 'مشكلة في تشغيل التحكم بالجهاز: ' + String((e && e.message) || e).slice(0, 120));
-      }
-    }
-    const scriptAsk = agentScriptIntent(cmd1);
-    if (scriptAsk) {
-      try {
-        const on = await agentBridge.online();
-        if (!on) return send(userId, 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل بجهازك. شغّل الوكيل الأول وبعدها هكتب السكربت وأشغله عليه.');
-        const raw = await callChat(SCRIPT_SYS, [{ role: 'user', content: scriptAsk }], null, false, 'agent-script');
-        const code = stripCodeFence(raw);
-        if (!code || code.length < 20) return send(userId, 'مش قادر أكتب السكربت دلوقتي. جرب تاني بصيغة أوضح.');
-        const name = scriptFileName(scriptAsk);
-        await agentBridge.acceptFile(userId, name, Buffer.from(code + '\n', 'utf8'));
-        const isGui = /(نافذة|واجهة|gui|window|tkinter|برنامج|تطبيق)/i.test(scriptAsk);
-        const wantsExe = /(exe|تنفيذي|pyinstaller|برنامج\s*ويندوز|ملف\s*تشغيل)/i.test(scriptAsk);
-        const baseName = name.replace(/\.py$/i, '');
-        const cmd = wantsExe ? ('@build ' + name + ' ' + baseName) : (isGui ? ('@gui ' + name) : ('python ' + name));
-        await agentBridge.queue(userId, cmd, false);
-        if (wantsExe) return send(userId, 'كتبت البرنامج وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + '، وبجهّز نسخة EXE دلوقتي (تثبيت أدوات البناء جوه المجلد + البناء). ده بياخد كام دقيقة.\nهبعتلك مسار الـ EXE وحجمه والنتيجة الحقيقية أول ما تخلص.');
-        return send(userId, isGui
-          ? 'كتبت البرنامج وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + ' وبفتحه في نافذة مستقلة دلوقتي.\nهقولك النتيجة أول ما ترجع من جهازك.'
-          : 'كتبت السكربت وحفظته في مجلد Instinct Workspace على جهازك باسم ' + name + ' وشغلته دلوقتي.\nهبعتلك المخرَج الحقيقي أول ما يرجع من جهازك.');
-      } catch (e) {
-        return send(userId, 'حصلت مشكلة في تجهيز السكربت: ' + String((e && e.message) || e).slice(0, 140));
-      }
-    }
-    const runList = agentRunCommands(cmd1);
-    const runCmd = runList[0] || '';
-    if (runCmd) {
-      try {
-        const on = await agentBridge.online();
-        if (!on) return send(userId, 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل بجهازك. شغّل الوكيل على الكمبيوتر الأول، وبعدها هانفذ الأمر وأجيبلك النتيجة الحقيقية.');
-        const queued = [], gated = [];
-        for (const one of runList) {
-          const need = /\b(rm|del|format|install|apt|npm i|pip install|shutdown)\b/i.test(one);
-          const q = await agentBridge.queue(userId, one, need);
-          if (q.error === 'offline') break;
-          if (need) gated.push(one + ' → /approve ' + q.id); else queued.push(one);
+    const stV2Check = await v2.instinct.getDeviceStatus(String(userId)).catch(() => null);
+    if (!stV2Check || !stV2Check.connected) {
+      const cuAsk = cuIntent(cmd1);
+      if (cuAsk) {
+        try {
+          const on = await agentBridge.online();
+          if (!on) return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
+          const q = await agentBridge.queue(userId, '@cu ' + cuAsk, false);
+          if (q.error === 'offline') return send(userId, 'التحكم في الجهاز مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
+          return send(userId, 'ماشي، بشتغل على شاشتك دلوقتي: ' + cuAsk + '\nهبعتلك سكرين شوت والنتيجة أول ما أخلص.');
+        } catch (e) {
+          return send(userId, 'مشكلة في تشغيل التحكم بالجهاز: ' + String((e && e.message) || e).slice(0, 120));
         }
-        const parts = [];
-        if (queued.length) parts.push('بنفذ على جهازك دلوقتي: ' + queued.join(' و ') + '\nهبعتلك المخرَج الحقيقي هنا أول ما يرجع.');
-        if (gated.length) parts.push('الأوامر دي محتاجة موافقتك:\n' + gated.join('\n'));
-        if (!parts.length) return send(userId, 'الوكيل مش متصل، الأمر ماتنفذش.');
-        return send(userId, parts.join('\n\n'));
-      } catch (e) {
-        return send(userId, 'مشكلة في تشغيل الأمر على الجهاز: ' + String(e.message || e).slice(0, 120));
+      }
+      const scriptAsk = agentScriptIntent(cmd1);
+      if (scriptAsk) {
+        return send(userId, 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
+      }
+      const runList = agentRunCommands(cmd1);
+      const runCmd = runList[0] || '';
+      if (runCmd) {
+        return send(userId, 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل بجهازك.');
       }
     }
   }
