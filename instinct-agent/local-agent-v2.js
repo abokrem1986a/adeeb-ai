@@ -135,6 +135,34 @@ class InstinctLocalAgent {
           const bin = action.type === 'run_python' ? 'python' : process.execPath;
           return await this._execSafe(bin, [target, ...(Array.isArray(action.args) ? action.args.map(String) : [])]);
         }
+        case 'build_exe': {
+          const target = this.resolveWorkspacePath(action.path);
+          if (!fs.existsSync(target)) {
+            return { exitCode: 1, output: '', error: `ملف البايثون غير موجود: ${action.path}`, resultFiles: [] };
+          }
+          const exportsDir = this.resolveWorkspacePath('exports');
+          const buildDir = this.resolveWorkspacePath('.pyi_build');
+          fs.mkdirSync(exportsDir, { recursive: true });
+          fs.mkdirSync(buildDir, { recursive: true });
+          const appName = String(action.name || path.basename(target, path.extname(target))).replace(/[^a-zA-Z0-9_-]/g, '_');
+          const args = [
+            '-m', 'PyInstaller',
+            '--noconfirm', '--onefile',
+            ...(action.windowed !== false ? ['--windowed'] : []),
+            '--name', appName,
+            '--distpath', exportsDir,
+            '--workpath', buildDir,
+            '--specpath', buildDir,
+            target,
+          ];
+          const res = await this._execSafe('python', args);
+          const exePath = path.join(exportsDir, `${appName}.exe`);
+          if (res.exitCode === 0 && fs.existsSync(exePath)) {
+            res.resultFiles = [`exports/${appName}.exe`];
+            res.output = `تم بناء البرنامج بنجاح!\nالمسار: ${exePath}\n\n` + res.output.slice(-600);
+          }
+          return res;
+        }
         case 'cmd': {
           const risk = classifyActionRisk(action.command, 'local_agent');
           if (risk.needApproval && task.approval_status !== 'approved') {
