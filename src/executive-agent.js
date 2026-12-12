@@ -19,10 +19,50 @@ const EXECUTIVE_TOOLS_DOC = `
 `.trim();
 
 /**
+ * Fast deterministic matcher for direct, unambiguous local app open/close commands
+ * so they succeed immediately even if Gemini returns 503/429.
+ */
+function fastDeterministicPlan(text) {
+  const t = String(text || '').trim().replace(/\s+/g, ' ');
+  if (!t || t.length > 60) return null;
+  const APP_ALIASES = [
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:برنامج\s+)?(?:اكسل|إكسل|excel)$/i, mode: 'launch', app: 'excel', label: 'Microsoft Excel' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:برنامج\s+)?(?:وورد|word)$/i, mode: 'launch', app: 'word', label: 'Microsoft Word' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:برنامج\s+)?(?:باوربوينت|powerpoint)$/i, mode: 'launch', app: 'powerpoint', label: 'PowerPoint' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:متصفح\s+)?(?:جوجل\s+كروم|كروم|chrome)$/i, mode: 'launch', app: 'chrome', label: 'Google Chrome' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:متصفح\s+)?(?:ايدج|إيدج|edge|msedge)$/i, mode: 'launch', app: 'msedge', label: 'Microsoft Edge' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:برنامج\s+)?(?:بلندر|blender)$/i, mode: 'launch', app: 'blender', label: 'Blender' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:برنامج\s+)?(?:نوتباد|المفكرة|notepad)$/i, mode: 'launch', app: 'notepad', label: 'Notepad' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:برنامج\s+)?(?:الحاسبة|الالة الحاسبة|الآلة الحاسبة|calc)$/i, mode: 'launch', app: 'calc', label: 'Calculator' },
+    { re: /^(?:افتح|شغل|شغّل)\s+(?:برنامج\s+)?(?:الرسام|paint|mspaint)$/i, mode: 'launch', app: 'mspaint', label: 'Paint' },
+    { re: /^(?:اقفل|اغلق|أغلق|قفل)\s+(?:برنامج\s+|متصفح\s+)?(?:جوجل\s+كروم|كروم|chrome)$/i, mode: 'close', app: 'chrome', label: 'Google Chrome' },
+    { re: /^(?:اقفل|اغلق|أغلق|قفل)\s+(?:برنامج\s+|متصفح\s+)?(?:ايدج|إيدج|edge|msedge)$/i, mode: 'close', app: 'msedge', label: 'Microsoft Edge' },
+    { re: /^(?:اقفل|اغلق|أغلق|قفل)\s+(?:برنامج\s+)?(?:اكسل|إكسل|excel)$/i, mode: 'close', app: 'excel', label: 'Microsoft Excel' },
+    { re: /^(?:اقفل|اغلق|أغلق|قفل)\s+(?:برنامج\s+)?(?:بلندر|blender)$/i, mode: 'close', app: 'blender', label: 'Blender' },
+    { re: /^(?:اقفل|اغلق|أغلق|قفل)\s+(?:برنامج\s+)?(?:نوتباد|المفكرة|notepad)$/i, mode: 'close', app: 'notepad', label: 'Notepad' },
+  ];
+  for (const item of APP_ALIASES) {
+    if (item.re.test(t)) {
+      const actionType = item.mode === 'launch' ? 'launch_app' : 'close_app';
+      const desc = `${item.mode === 'launch' ? 'فتح' : 'إغلاق'} ${item.label}`;
+      return {
+        mode: 'execute',
+        needsApproval: false,
+        summary: desc,
+        steps: [{ description: desc, action: { type: actionType, app: item.app } }],
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Ask the strongest available Gemini model whether a user message requires
  * autonomous tool execution on Instinct, or a direct intelligent reply.
  */
 async function planExecutiveAction({ text, historyText = '', deviceConnected = false, callModel }) {
+  const fast = fastDeterministicPlan(text);
+  if (fast) return fast;
   const prompt = [
     'أنت المخطط التنفيذي لنظام "أديب AI". حدد هل طلب المستخدم يحتاج إلى تنفيذ أداة حقيقية على جهاز Windows أو الإنترنت أم رد حواري فقط.',
     EXECUTIVE_TOOLS_DOC,

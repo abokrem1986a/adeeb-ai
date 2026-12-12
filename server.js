@@ -2764,11 +2764,13 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         historyText: histShort,
         deviceConnected: Boolean(agentOnlineNow),
         callModel: async (p) => {
-          try {
-            return await callGemini('أنت مخطط تنفيذي يرجع JSON فقط.', [{ role: 'user', content: p }], null, false, 'gemini-4-hydrogen', { json: true, temperature: 0.2 });
-          } catch (_) {
-            return await callGemini('أنت مخطط تنفيذي يرجع JSON فقط.', [{ role: 'user', content: p }], null, false, 'gemini-3.8-flash', { json: true, temperature: 0.2 });
+          let lastErr = null;
+          for (const m of ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite']) {
+            try {
+              return await callGemini('أنت مخطط تنفيذي يرجع JSON فقط.', [{ role: 'user', content: p }], null, false, m, { json: true, temperature: 0.2 });
+            } catch (err) { lastErr = err; }
           }
+          throw lastErr || new Error('PLANNER_UNAVAILABLE');
         },
       });
       if (execPlan && execPlan.mode === 'execute' && Array.isArray(execPlan.steps) && execPlan.steps.length) {
