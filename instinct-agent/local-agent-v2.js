@@ -15,8 +15,31 @@ class InstinctLocalAgent {
     this.workspaceDir = path.resolve(workspaceDir || process.env.INSTINCT_WORKSPACE || path.join(os.homedir(), 'AdeebWorkspace'));
     fs.mkdirSync(this.workspaceDir, { recursive: true });
     this.realWorkspace = fs.realpathSync(this.workspaceDir);
+    this.authorizedRoots = [
+      this.realWorkspace,
+      'G:\\',
+      path.join(os.homedir(), 'Desktop'),
+      path.join(os.homedir(), 'Downloads'),
+      path.join(os.homedir(), 'Documents'),
+      path.join(os.homedir(), 'Pictures'),
+    ]
+      .filter(p => fs.existsSync(p))
+      .map(p => fs.realpathSync(p).toLowerCase());
     this.running = false;
     this.backoffMs = 2000;
+  }
+
+  resolveAuthorizedPath(targetPath) {
+    const raw = String(targetPath || '').trim();
+    if (!raw || /^\\\\/.test(raw)) throw new Error('مسار غير صالح');
+    const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(this.realWorkspace, raw);
+    const lower = candidate.toLowerCase();
+    if (lower.includes('\\windows\\') || lower.includes('\\program files') || lower.includes('\\appdata\\') || lower.includes('\\.ssh')) {
+      throw new Error('ممنوع الوصول إلى مجلدات النظام الحساسة');
+    }
+    const allowed = this.authorizedRoots.some(root => lower === root || lower.startsWith(root.endsWith('\\') ? root : root + path.sep));
+    if (!allowed) throw new Error('المسار خارج المجلدات المصرح بها');
+    return candidate;
   }
 
   /**
@@ -162,6 +185,83 @@ class InstinctLocalAgent {
             res.output = `تم بناء البرنامج بنجاح!\nالمسار: ${exePath}\n\n` + res.output.slice(-600);
           }
           return res;
+        }
+        case 'search_files': {
+          const rootDir = this.resolveAuthorizedPath(action.root || 'G:\\');
+          const exts = Array.isArray(action.extensions) ? action.extensions.map(e => e.toLowerCase()) : [];
+          const query = String(action.query || '').toLowerCase();
+          const matches = [];
+          const walk = (dir, depth) => {
+            if (depth > 4 || matches.length >= 25) return;
+            let entries = [];
+            try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+            for (const e of entries) {
+              if (e.name.startsWith('$') || e.name === 'System Volume Information' || e.name === 'node_modules') continue;
+              const full = path.join(dir, e.name);
+              if (e.isDirectory()) walk(full, depth + 1);
+              else {
+                const ext = path.extname(e.name).toLowerCase();
+                const okExt = !exts.length || exts.includes(ext);
+                const okQ = !query || e.name.toLowerCase().includes(query);
+                if (okExt && okQ) matches.push(full);
+              }
+            }
+          };
+          walk(rootDir, 0);
+          if (!matches.length) {
+            return { exitCode: 0, output: `لم يتم العثور على ملفات مطابقة في ${rootDir}`, error: '', resultFiles: [] };
+          }
+          if (action.sendFirst && matches[0]) {
+            const first = matches[0];
+            const stat = fs.statSync(first);
+            if (stat.size <= 45 * 1024 * 1024) {
+              const buf = fs.readFileSync(first);
+              const up = await this._fetchJson('/api/v2/instinct/upload', {
+                method: 'POST',
+                body: JSON.stringify({
+                  taskId: task.id,
+                  filename: path.basename(first),
+                  mime: /\.(jpg|jpeg|png|webp)$/i.test(first) ? 'image/jpeg' : 'application/octet-stream',
+                  contentBase64: buf.toString('base64'),
+                }),
+              });
+              return { exitCode: 0, output: `تم العثور على ${matches.length} ملف، وتم رفع: ${first}`, error: '', resultFiles: [first], uploadedFileId: up.file?.id };
+            }
+          }
+          return { exitCode: 0, output: `تم العثور على ${matches.length} ملف:\n` + matches.join('\n'), error: '', resultFiles: matches };
+        }
+        case 'upload_file': {
+          const target = this.resolveAuthorizedPath(action.path);
+          if (!fs.existsSync(target)) return { exitCode: 1, output: '', error: `الملف غير موجود: ${action.path}`, resultFiles: [] };
+          const stat = fs.statSync(target);
+          if (stat.size > 45 * 1024 * 1024) return { exitCode: 1, output: '', error: 'حجم الملف أكبر من 45 MB (حد تيليجرام)', resultFiles: [] };
+          const buf = fs.readFileSync(target);
+          const up = await this._fetchJson('/api/v2/instinct/upload', {
+            method: 'POST',
+            body: JSON.stringify({
+              taskId: task.id,
+              filename: path.basename(target),
+              mime: /\.(jpg|jpeg|png|webp)$/i.test(target) ? 'image/jpeg' : 'application/octet-stream',
+              contentBase64: buf.toString('base64'),
+            }),
+          });
+          return { exitCode: 0, output: `تم رفع الملف وإرساله: ${path.basename(target)} (${stat.size} bytes)`, error: '', resultFiles: [target], uploadedFileId: up.file?.id };
+        }
+        case 'file_op': {
+          const op = String(action.op || '');
+          const src = this.resolveAuthorizedPath(action.src);
+          if (op === 'delete') {
+            if (fs.existsSync(src)) fs.rmSync(src, { recursive: true, force: true });
+            return { exitCode: 0, output: `تم الحذف: ${src}`, error: '', resultFiles: [] };
+          }
+          if (op === 'move' || op === 'copy') {
+            const dst = this.resolveAuthorizedPath(action.dst);
+            fs.mkdirSync(path.dirname(dst), { recursive: true });
+            if (op === 'move') fs.renameSync(src, dst);
+            else fs.copyFileSync(src, dst);
+            return { exitCode: 0, output: `تم ${op === 'move' ? 'نقل' : 'نسخ'} إلى: ${dst}`, error: '', resultFiles: [dst] };
+          }
+          return { exitCode: 1, output: '', error: `عملية غير معروفة: ${op}`, resultFiles: [] };
         }
         case 'cmd': {
           const risk = classifyActionRisk(action.command, 'local_agent');

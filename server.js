@@ -2418,6 +2418,28 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     const wantsAutoBuild = /(?:اعمل|انشئ|أنشئ|صمم|برمج|طور|اكتب)\s+(?:لي|ليا|لى)?\s*(?:برنامج|تطبيق|أداة|اداة|سكريبت|سكربت|مشروع)/i.test(cmd1)
       && /(?:exe|جهاز|كمبيوتر|ويندوز|تصدير|صدره|واجهة|سطح المكتب|سوبر ماركت|حاسبة)/i.test(cmd1);
     if (wantsAutoBuild) {
+      // handled below
+    }
+    const wantsSearchPC = /(?:اسحب|هات|دور|ابحث|جيب|ارسل|ابعت)\s*(?:لي|ليا|لى)?\s*(?:صورة|ملف|مستند|برنامج|فيديو).*(?:بارتيشن|قرص|فولدر|مجلد|جهاز|كمبيوتر|\bg\b|g:|downloads|desktop)/i.test(cmd1);
+    if (wantsSearchPC) {
+      try {
+        const st = await v2.instinct.getDeviceStatus(String(userId));
+        if (!st.connected || !st.device) return send(userId, '🔴 جهازك غير متصل عبر Instinct حالياً.');
+        const isImg = /(?:صورة|صور|jpg|png)/i.test(cmd1);
+        const root = /desktop|سطح المكتب/i.test(cmd1) ? `${require('os').homedir()}\\Desktop` : (/downloads|التنزيلات/i.test(cmd1) ? `${require('os').homedir()}\\Downloads` : 'G:\\');
+        const { task } = await v2.tasks.createTask({
+          chatId: String(userId),
+          deviceId: st.device.device_id,
+          executionTarget: 'local_agent',
+          description: `بحث وإرسال ملف من ${root}`,
+          commandPayload: JSON.stringify({ type: 'search_files', root, extensions: isImg ? ['.jpg', '.jpeg', '.png', '.webp'] : [], sendFirst: true }),
+        });
+        return send(userId, `🔎 جاري البحث في ${root} عبر Instinct (مهمة #${task.id})، وهبعتلك الملف هنا أول ما يلاقيه...`);
+      } catch (e) {
+        return send(userId, '⚠️ تعذر البحث على الجهاز: ' + String(e.message || e).slice(0, 120));
+      }
+    }
+    if (wantsAutoBuild) {
       try {
         const st = await v2.instinct.getDeviceStatus(String(userId));
         if (!st.connected || !st.device) {
@@ -4199,9 +4221,25 @@ const v2 = createV2Router({
   pool,
   adminToken: process.env.ADMIN_TOKEN || '',
   env: process.env,
+  onFileUploaded: async ({ chatId, filename, mime, buffer }) => {
+    if (/^image\//i.test(mime)) {
+      return tgSendPhoto(chatId, buffer, mime, `📎 ${filename}`);
+    }
+    return tgSendDocument(chatId, buffer, filename, mime, `📦 ${filename}`);
+  },
   onTaskCompleted: async (task) => {
     const icon = task.status === 'Completed' ? '✅' : '❌';
     const msg = `${icon} مهمة #${task.id} (${task.status} | Exit: ${task.exit_code})\nالأمر: ${task.description}\n\n${task.output ? 'المخرجات:\n' + String(task.output).slice(0, 2000) : ''}${task.error ? '\nأخطاء:\n' + String(task.error).slice(0, 800) : ''}`.trim();
+    const files = Array.isArray(task.result_files) ? task.result_files : [];
+    const exeFile = files.find(f => /\.exe$/i.test(String(f)));
+    if (task.status === 'Completed' && exeFile) {
+      await tgApi('sendMessage', {
+        chat_id: task.chat_id,
+        text: msg + '\n\nتحب أنقلك ملف البرنامج (.exe) هنا على البوت تحمّله؟',
+        reply_markup: { inline_keyboard: [[{ text: '📥 نعم، انقل البرنامج للبوت', callback_data: `sendexe:${task.id}` }]] },
+      });
+      return;
+    }
     await tgSend(task.chat_id, msg);
   },
 });
@@ -4498,6 +4536,23 @@ app.post('/tg-webhook', (req, res) => {
         if (key === 'outputs') return tgSend(cid, '📦 الملفات الناتجة من المهام بتتبعتلك هنا مباشرة فور اكتمال كل مهمة.');
       }
       if (await withTimeout(flowHooks.callback(cid, data), 20000, 'flow cb')) return;
+      if (data.startsWith('sendexe:')) {
+        const tid = Number(data.slice(8));
+        const origTask = await v2.tasks.getTask(tid, cid);
+        const files = origTask && Array.isArray(origTask.result_files) ? origTask.result_files : [];
+        const exeRel = files.find(f => /\.exe$/i.test(String(f)));
+        if (!exeRel) return tgSend(cid, 'لم يتم العثور على ملف EXE لهذه المهمة.');
+        const st = await v2.instinct.getDeviceStatus(cid);
+        if (!st.connected || !st.device) return tgSend(cid, '🔴 الجهاز غير متصل حالياً.');
+        await v2.tasks.createTask({
+          chatId: cid,
+          deviceId: st.device.device_id,
+          executionTarget: 'local_agent',
+          description: `رفع ${exeRel} إلى تيليجرام`,
+          commandPayload: JSON.stringify({ type: 'upload_file', path: exeRel }),
+        });
+        return tgSend(cid, `📤 جاري رفع ${exeRel} من جهازك إلى تيليجرام...`);
+      }
       if (data.startsWith('cuok:') || data.startsWith('cuno:')) {
         const yes = data.startsWith('cuok:');
         const row = await agentBridge.decideAsk(Number(data.slice(5)), yes);

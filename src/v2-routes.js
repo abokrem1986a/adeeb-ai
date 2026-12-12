@@ -16,7 +16,7 @@ const { verifyExecution } = require('./self-verify');
 const { reviewCodeFiles } = require('./code-review');
 const { CustomAssistantManager } = require('./custom-assistants');
 
-function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '', env = process.env, onTaskCompleted = null } = {}) {
+function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '', env = process.env, onTaskCompleted = null, onFileUploaded = null } = {}) {
   const router = express.Router();
   const tasks = new TaskManager(pool);
   const instinct = new InstinctBridge(pool, tasks);
@@ -90,6 +90,9 @@ function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '
         mime,
         buffer: buf,
       });
+      if (typeof onFileUploaded === 'function') {
+        Promise.resolve(onFileUploaded({ chatId: req.device.owner_chat_id, filename: saved.filename, mime: mime || 'application/octet-stream', buffer: buf })).catch(e => console.error('onFileUploaded', e.message));
+      }
       res.json({ ok: true, file: saved });
     } catch (e) {
       res.status(400).json({ ok: false, error: scrubSecrets(e.message) });
