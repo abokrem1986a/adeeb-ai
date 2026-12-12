@@ -2415,6 +2415,44 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   const cmd1 = String(rawText || '').trim();
   if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b/i.test(cmd1)) {
+    const wantsAutoBuild = /(?:اعمل|انشئ|أنشئ|صمم|برمج|طور|اكتب)\s+(?:لي|ليا|لى)?\s*(?:برنامج|تطبيق|أداة|اداة|سكريبت|سكربت|مشروع)/i.test(cmd1)
+      && /(?:exe|جهاز|كمبيوتر|ويندوز|تصدير|صدره|واجهة|سطح المكتب|سوبر ماركت|حاسبة)/i.test(cmd1);
+    if (wantsAutoBuild) {
+      try {
+        const st = await v2.instinct.getDeviceStatus(String(userId));
+        if (!st.connected || !st.device) {
+          return send(userId, '🔴 لإنشاء البرنامج وتصديره كـ EXE على جهازك، يجب أن يكون Instinct متصلاً أولاً.');
+        }
+        await send(userId, '🧠 أديب يخطط للمشروع ويكتب الكود الآن... لحظات وهبعته للتنفيذ على جهازك عبر Instinct.');
+        const genSys = 'أنت مهندس برمجيات بايثون. اكتب كود Python Tkinter + SQLite كامل بدون أي أخطاء أو TODO. أرجع JSON فقط بهذا الشكل: {"projectName":"english_slug","filePath":"english_slug/main.py","buildExe":true,"code":"FULL_PYTHON_CODE"}';
+        const rawJson = await callGemini(genSys, [{ role: 'user', content: cmd1 }], null, false, 'gemini-3.5-flash-lite', { json: true, temperature: 0.4 });
+        const spec = JSON.parse(rawJson);
+        if (!spec || !spec.filePath || !spec.code) throw new Error('تنسيق الكود غير مكتمل');
+
+        await v2.projects.createProject(String(userId), { name: spec.projectName || 'adeeb_app', description: cmd1.slice(0, 140), plan: ['كتابة الكود', 'تصدير EXE'] });
+        const tWrite = await v2.tasks.createTask({
+          chatId: String(userId),
+          deviceId: st.device.device_id,
+          executionTarget: 'local_agent',
+          description: `كتابة ${spec.filePath}`,
+          commandPayload: JSON.stringify({ type: 'write_file', path: spec.filePath, content: spec.code }),
+        });
+        let exeTaskId = null;
+        if (spec.buildExe !== false || /exe/i.test(cmd1)) {
+          const tExe = await v2.tasks.createTask({
+            chatId: String(userId),
+            deviceId: st.device.device_id,
+            executionTarget: 'local_agent',
+            description: `تصدير EXE للمشروع ${spec.projectName || 'adeeb_app'}`,
+            commandPayload: JSON.stringify({ type: 'build_exe', path: spec.filePath, name: spec.projectName || 'adeeb_app' }),
+          });
+          exeTaskId = tExe.task.id;
+        }
+        return send(userId, `🚀 تم إرسال المشروع (${spec.projectName}) إلى ${st.device.device_name}:\n• مهمة الكتابة: #${tWrite.task.id}${exeTaskId ? `\n• مهمة بناء EXE: #${exeTaskId}` : ''}\nستصلك النتائج ومسار الملف في G:\\AdeebWorkspace تلقائياً فور الانتهاء.`);
+      } catch (e) {
+        return send(userId, '⚠️ تعذر توليد المشروع تلقائياً: ' + String(e.message || e).slice(0, 140));
+      }
+    }
     const cuAsk = cuIntent(cmd1);
     if (cuAsk) {
       try {
