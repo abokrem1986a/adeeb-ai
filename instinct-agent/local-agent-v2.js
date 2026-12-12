@@ -90,10 +90,11 @@ class InstinctLocalAgent {
       'x-agent-token': this.token,
       ...(opts.headers || {}),
     };
+    const { timeoutMs, ...fetchOpts } = opts;
     const resp = await fetch(`${this.serverUrl}${endpoint}`, {
-      ...opts,
+      ...fetchOpts,
       headers,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeoutMs || 15000),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -436,6 +437,7 @@ class InstinctLocalAgent {
 
             const vResp = await this._fetchJson('/api/v2/instinct/vision-step', {
               method: 'POST',
+              timeoutMs: 60000,
               body: JSON.stringify({ goal, imageBase64: imgB64, width: sInfo.width || 1366, height: sInfo.height || 768, stepHistory: history }),
             });
             const step = vResp.step || {};
@@ -444,6 +446,7 @@ class InstinctLocalAgent {
             if (step.op === 'done') {
               await this._fetchJson('/api/v2/instinct/upload', {
                 method: 'POST',
+                timeoutMs: 60000,
                 body: JSON.stringify({ taskId: task.id, filename: path.basename(shotFile), mime: 'image/png', contentBase64: imgB64 }),
               }).catch(() => {});
               try { fs.unlinkSync(shotFile); } catch {}
