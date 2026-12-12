@@ -2319,9 +2319,9 @@ function agentRunIntent(text) {
 }
 async function botHandle({ channel, userId, userName, msgId, isText, rawText, mediaAtt, send, sendMenu, sendPhoto, sendAudio, sendVoice }) {
   const cmd0 = String(rawText || '').trim();
-  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b/i.test(cmd0)) {
+  if (channel === 'tg' && /^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu|buildexe)\b/i.test(cmd0)) {
     try {
-      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b\s*([\s\S]*)$/i);
+      const mm = cmd0.match(/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu|buildexe)\b\s*([\s\S]*)$/i);
       const v = mm[1].toLowerCase(), arg = (mm[2] || '').trim();
       if (v === 'addagent') {
         const tok = require('crypto').randomBytes(24).toString('hex');
@@ -2374,6 +2374,19 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
           commandPayload: JSON.stringify({ type: 'read_file', path: arg }),
         });
         return send(userId, `📂 طلبت قراءة الملف (${arg}) — مهمة #${task.id} من G:\\AdeebWorkspace.`);
+      }
+      if (v === 'buildexe') {
+        if (!arg) return send(userId, 'اكتب مسار ملف البايثون جوه G:\\AdeebWorkspace، مثال: /buildexe my_app/main.py');
+        const st = await v2.instinct.getDeviceStatus(String(userId));
+        if (!st.connected || !st.device) return send(userId, '🔴 التنفيذ مش متاح دلوقتي: جهازك غير متصل عبر Instinct.');
+        const { task } = await v2.tasks.createTask({
+          chatId: String(userId),
+          deviceId: st.device.device_id,
+          executionTarget: 'local_agent',
+          description: `تحويل ${arg} إلى EXE`,
+          commandPayload: JSON.stringify({ type: 'build_exe', path: arg }),
+        });
+        return send(userId, `🔨 بدأ بناء ملف EXE للمشروع (${arg}) — مهمة #${task.id}...\nهيتم التصدير في G:\\AdeebWorkspace\\exports\\`);
       }
       if (v === 'put') {
         await tgSetPending(String(userId), 'putfile');
