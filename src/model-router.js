@@ -6,10 +6,10 @@
  */
 const MODEL_PROFILES = {
   fast: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemma-4-31b-it'],
-  complex_reasoning: ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-pro'],
-  coding: ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemma-4-31b-it'],
+  complex_reasoning: ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+  coding: ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemma-4-31b-it'],
   vision: ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
-  search: ['gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+  search: ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
 };
 
 function classifyTaskComplexity(text = '', tools = []) {
