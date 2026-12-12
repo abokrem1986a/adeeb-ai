@@ -473,8 +473,8 @@ class InstinctLocalAgent {
           fs.mkdirSync(tmpDir, { recursive: true });
           const payloadFile = path.join(tmpDir, `tool_${Date.now()}.json`);
           const shotFile = (action.screenshot || action.op === 'screenshot') ? path.join(tmpDir, `shot_${Date.now()}.png`) : '';
-          const browserDir = mode === 'web' && action.keepSession ? this.resolveWorkspacePath('.browser_profile') : '';
-          const toolInput = { ...action, ...(shotFile ? { screenshotPath: shotFile } : {}), ...(browserDir ? { userDataDir: browserDir } : {}) };
+          const browserDir = mode === 'web' && action.keepSession !== false ? this.resolveWorkspacePath('.browser_profile') : '';
+          const toolInput = { ...action, ...(mode === 'web' ? { keepSession: action.keepSession !== false } : {}), ...(shotFile ? { screenshotPath: shotFile } : {}), ...(browserDir ? { userDataDir: browserDir } : {}) };
           fs.writeFileSync(payloadFile, JSON.stringify(toolInput), 'utf8');
           try {
             const pyTool = path.join(__dirname, 'windows_tools.py');

@@ -134,19 +134,44 @@ def handle_web(payload: dict) -> dict:
                 }
 
             extracted = []
+            links = []
             for step in payload.get("steps") or []:
-                act = str(step.get("action", ""))
+                act = str(step.get("action", "")).lower()
                 sel = str(step.get("selector", ""))
                 val = str(step.get("value", ""))
                 if act == "goto" and val:
                     page.goto(val, wait_until="domcontentloaded")
+                    page.wait_for_timeout(1000)
                 elif act == "fill" and sel:
                     page.locator(sel).first.fill(val)
                 elif act == "click" and sel:
                     page.locator(sel).first.click()
                     page.wait_for_timeout(1000)
+                elif act == "click_text" and (val or sel):
+                    target_txt = val or sel
+                    page.get_by_text(target_txt, exact=False).first.click()
+                    page.wait_for_timeout(1200)
+                elif act == "press" and (val or sel):
+                    key_name = val or sel
+                    if sel and val:
+                        page.locator(sel).first.press(val)
+                    else:
+                        page.keyboard.press(key_name)
+                    page.wait_for_timeout(800)
+                elif act == "scroll":
+                    dy = int(val) if val.lstrip("-").isdigit() else 700
+                    page.evaluate(f"window.scrollBy(0, {dy})")
+                    page.wait_for_timeout(600)
+                elif act == "wait":
+                    ms = min(int(val) if val.isdigit() else 1500, 10000)
+                    page.wait_for_timeout(ms)
                 elif act == "select" and sel:
                     page.locator(sel).first.select_option(val)
+                elif act == "extract_links":
+                    found_links = page.evaluate(
+                        "() => Array.from(document.querySelectorAll('a[href]')).slice(0, 20).map(a => ({text: (a.innerText||'').trim().slice(0,80), href: a.href})).filter(x => x.text || x.href)"
+                    )
+                    links.extend(found_links[:15])
                 elif act == "extract":
                     if sel:
                         texts = page.locator(sel).all_inner_texts()
@@ -171,6 +196,7 @@ def handle_web(payload: dict) -> dict:
                 "url": page.url,
                 "popups": popups,
                 "extracted": extracted,
+                "links": links,
                 "preview": preview,
                 "screenshot": shot or "",
             }

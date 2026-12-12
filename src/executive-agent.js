@@ -5,7 +5,7 @@ const EXECUTIVE_TOOLS_DOC = `
 الأدوات التنفيذية المتاحة على جهاز Windows (عبر Instinct):
 1. launch_app: تشغيل برنامج أو فتح رابط ويب (يدعم notepad, calc, mspaint, explorer, msedge, chrome, blender, vscode، أو ملف exe داخل exports/، أو رابط https://...). {"type":"launch_app","app":"blender|calc|notepad|chrome|msedge|exports/name.exe|https://...","args":[]}
 1b. close_app: إغلاق برنامج مفتوح (مثل chrome, msedge, blender, notepad, vscode). {"type":"close_app","app":"chrome|msedge|blender|notepad"}
-2. web_automate: فتح موقع بالمتصفح (Selenium)، ملء حقول/تسجيل بيانات، أو استخراج بيانات (يتوقف تلقائياً عند أي CAPTCHA أو صفحة دفع). {"type":"web_automate","url":"https://...","steps":[{"action":"fill|click|extract","selector":"css","value":"..."}],"screenshot":true}
+2. web_automate: متصفح Playwright حقيقي (يفتح Chrome على شاشة المستخدم بجلسته الدائمة) للتنقل في المواقع، البحث، الضغط على الأزرار/النصوص، ملء الحقول، استخراج النصوص والروابط، وأخذ لقطة شاشة (يتوقف تلقائياً عند أي CAPTCHA أو صفحة دفع). {"type":"web_automate","url":"https://...","keepSession":true,"steps":[{"action":"fill|click|click_text|press|scroll|wait|extract|extract_links|goto","selector":"css","value":"..."}],"screenshot":true}
 3. gui_interact: قراءة النوافذ المفتوحة أو أخذ لقطة شاشة أو كتابة/ضغط في نافذة مفتوحة. {"type":"gui_interact","op":"screenshot|list_windows|focus|click|type|press","windowTitle":"","x":0,"y":0,"text":"","key":""}
 3b. vision_gui: تحكم بصري ذكي في أي برنامج مفتوح على الشاشة (يرى الشاشة، يضغط بالماوس على الأزرار/الخلايا، ويكتب بداخلها خطوة بخطوة حتى ينجز الهدف). {"type":"vision_gui","goal":"...","maxSteps":8}
 4. search_files: البحث عن ملفات/صور في G:\\ أو Downloads أو Desktop وإرسالها. {"type":"search_files","root":"G:\\\\","extensions":[".jpg",".png"],"query":"","sendFirst":true}
@@ -70,7 +70,7 @@ async function planExecutiveAction({ text, historyText = '', deviceConnected = f
     historyText ? `سياق مختصر:\n${historyText}` : '',
     `طلب المستخدم الآن:\n${text}`,
     'قواعد صارمة:',
-    '- إذا كان الطلب فتح موقع أو بحث في المتصفح: مرر الرابط في `launch_app` مثل `{"type":"launch_app","app":"chrome","args":["https://www.google.com/search?q=..."]}` أو استخدم `web_automate` لقراءة المحتوى وأخذ لقطة شاشة.',
+    '- إذا كان الطلب فتح موقع فقط بدون تفاعل: استخدم `launch_app`؛ أما إذا طلب المستخدم الدخول إلى موقع وتصفحه أو البحث داخله أو الضغط على روابط/أزرار أو جلب معلومات أو لقطة شاشة منه: استخدم `web_automate` (Playwright) مع `keepSession: true` و`screenshot: true` وخطوات مثل `click_text` / `fill` / `press` / `extract` / `extract_links`.',
     '- قاعدة مهمة لـ Excel وWord: لو طلب المستخدم كتابة أسماء/بيانات/جداول في Excel أو Word، ممنوع استخدام gui_interact type (لأن Excel قد يكون على الشاشة الرئيسية بدون خلية مفتوحة). بدلاً من ذلك: الخطوة 1 استخدم run_python_inline لإنشاء ملف .xlsx حقيقي عبر openpyxl (أو .docx عبر python-docx) داخل G:\\AdeebWorkspace\\، والخطوة 2 استخدم launch_app لفتح الملف الناتج مباشرة في Excel/Word!',
     '- إذا كان الطلب دردشة عامة أو سؤال معرفي أو شرح أو ترجمة: أرجع {"mode":"chat"}.',
     '- إذا كان الطلب يتطلب فعلاً على الكمبيوتر أو فتح موقع/برنامج أو تسجيل بيانات في فورم أو فحص نوافذ أو إدارة ملفات أو بناء برنامج: أرجع {"mode":"execute","needsApproval":true|false,"approvalReason":"...","summary":"ملخص الخطة","steps":[{"description":"...","action":{...}}]}.',
