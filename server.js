@@ -2415,8 +2415,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   const cmd1 = String(rawText || '').trim();
   if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b/i.test(cmd1)) {
-    const wantsAutoBuild = /(?:اعمل|انشئ|أنشئ|صمم|برمج|طور|اكتب)\s+(?:لي|ليا|لى)?\s*(?:برنامج|تطبيق|أداة|اداة|سكريبت|سكربت|مشروع)/i.test(cmd1)
-      && /(?:exe|جهاز|كمبيوتر|ويندوز|تصدير|صدره|واجهة|سطح المكتب|سوبر ماركت|حاسبة)/i.test(cmd1);
+    const wantsAutoBuild = /(?:اعمل|انشئ|أنشئ|صمم|برمج|طور|اكتب|اعملى|اعمللي)\s*(?:لي|ليا|لى)?\s*(?:برنامج|تطبيق|أداة|اداة|سكريبت|سكربت|مشروع)/i.test(cmd1);
     if (wantsAutoBuild) {
       // handled below
     }
