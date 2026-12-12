@@ -2424,10 +2424,11 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
           return send(userId, '🔴 لإنشاء البرنامج وتصديره كـ EXE على جهازك، يجب أن يكون Instinct متصلاً أولاً.');
         }
         await send(userId, '🧠 أديب يخطط للمشروع ويكتب الكود الآن... لحظات وهبعته للتنفيذ على جهازك عبر Instinct.');
-        const genSys = 'أنت مهندس برمجيات بايثون. اكتب كود Python Tkinter + SQLite كامل بدون أي أخطاء أو TODO. أرجع JSON فقط بهذا الشكل: {"projectName":"english_slug","filePath":"english_slug/main.py","buildExe":true,"code":"FULL_PYTHON_CODE"}';
-        const rawJson = await callGemini(genSys, [{ role: 'user', content: cmd1 }], null, false, 'gemini-3.5-flash-lite', { json: true, temperature: 0.4 });
+        const genSys = 'أنت مهندس برمجيات بايثون محترف. اكتب كود Python Tkinter + SQLite كامل بواجهة عربية واضحة بدون أي أخطاء أو TODO. قواعد صارمة: (1) استخدم root.geometry("950x620") فقط بدون إحداثيات +x+y. (2) لا تقسم أي نص string على سطرين أبداً. (3) اختبر جميع الدوال وتأكد من صحة الأقواس. أرجع JSON فقط بهذا الشكل: {"projectName":"english_slug","filePath":"english_slug/main.py","buildExe":true,"code":"FULL_PYTHON_CODE"}';
+        const rawJson = await callGemini(genSys, [{ role: 'user', content: cmd1 }], null, false, 'gemini-3.5-flash-lite', { json: true, temperature: 0.2 });
         const spec = JSON.parse(rawJson);
         if (!spec || !spec.filePath || !spec.code) throw new Error('تنسيق الكود غير مكتمل');
+        spec.code = String(spec.code).replace(/\.geometry\(\s*["'](\d+x\d+)\s*[\r\n]+[^"']*["']\s*\)/g, '.geometry("$1")');
 
         await v2.projects.createProject(String(userId), { name: spec.projectName || 'adeeb_app', description: cmd1.slice(0, 140), plan: ['كتابة الكود', 'تصدير EXE'] });
         const tWrite = await v2.tasks.createTask({
