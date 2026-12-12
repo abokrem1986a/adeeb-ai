@@ -4811,8 +4811,11 @@ async function setupTelegramWebhook() {
     console.log('tg setChatMenuButton', r3.status, await r3.text().catch(() => ''));
   } catch (e) { console.error('tg setWebhook err', e.message); }
 }
-app.get('/healthz', (req, res) => res.send('ok ' + (process.env.RENDER_GIT_COMMIT || 'dev')));
+app.get('/healthz', (req, res) => res.send('ok ' + (process.env.RENDER_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || 'dev')));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-const port = process.env.PORT || 3000;
-app.listen(port, () => { console.log('up on', port, 'build', process.env.RENDER_GIT_COMMIT || 'dev'); });
-dbReady.then(() => setupTelegramWebhook()).then(() => resumePendingJobs()).catch(e => console.error('db init failed', e.message));
+if (!process.env.VERCEL) {
+  const port = process.env.PORT || 3000;
+  app.listen(port, () => { console.log('up on', port, 'build', process.env.RENDER_GIT_COMMIT || 'dev'); });
+  dbReady.then(() => setupTelegramWebhook()).then(() => resumePendingJobs()).catch(e => console.error('db init failed', e.message));
+}
+module.exports = app;

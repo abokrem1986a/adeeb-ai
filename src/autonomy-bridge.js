@@ -7,7 +7,7 @@ const { isSafeExternalUrl, scrubSecrets } = require('./security');
  * Connects AutonomyEngine to real Instinct (Windows PC), Playwright, UIAutomation,
  * Projects/Files, and Gemini Planner.
  */
-function createAutonomyBridge({ v2, callGemini, tgSend, tgApi, dataDir = path.join(process.cwd(), 'adeeb-data') }) {
+function createAutonomyBridge({ v2, callGemini, tgSend, tgApi, dataDir = (process.env.VERCEL ? '/tmp/adeeb-data' : path.join(process.cwd(), 'adeeb-data')) }) {
   const engine = new AutonomyEngine({ dataDir });
 
   // Helper: dispatch an action to connected Instinct device and wait for real result
