@@ -467,7 +467,8 @@ class InstinctLocalAgent {
 }
 
 if (require.main === module) {
-  const serverUrl = process.env.ADEEB_SERVER_URL || 'https://adeeb-ai.onrender.com';
+  require('../src/env-loader').loadDotEnv(path.join(__dirname, '..', '.adeeb-device.env'));
+  const serverUrl = process.env.ADEEB_SERVER_URL || 'http://127.0.0.1:3000';
   const token = process.env.INSTINCT_AGENT_TOKEN || '';
   if (!token) {
     console.error('INSTINCT_AGENT_TOKEN environment variable is required.');
