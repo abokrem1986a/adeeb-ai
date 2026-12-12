@@ -4,6 +4,7 @@ const { isSafeExternalUrl, scrubSecrets } = require('./security');
 const EXECUTIVE_TOOLS_DOC = `
 الأدوات التنفيذية المتاحة على جهاز Windows (عبر Instinct):
 1. launch_app: تشغيل برنامج أو فتح رابط ويب (يدعم notepad, calc, mspaint, explorer, msedge, chrome, blender, vscode، أو ملف exe داخل exports/، أو رابط https://...). {"type":"launch_app","app":"blender|calc|notepad|chrome|msedge|exports/name.exe|https://...","args":[]}
+1b. close_app: إغلاق برنامج مفتوح (مثل chrome, msedge, blender, notepad, vscode). {"type":"close_app","app":"chrome|msedge|blender|notepad"}
 2. web_automate: فتح موقع بالمتصفح (Selenium)، ملء حقول/تسجيل بيانات، أو استخراج بيانات (يتوقف تلقائياً عند أي CAPTCHA أو صفحة دفع). {"type":"web_automate","url":"https://...","steps":[{"action":"fill|click|extract","selector":"css","value":"..."}],"screenshot":true}
 3. gui_interact: قراءة النوافذ المفتوحة أو أخذ لقطة شاشة أو كتابة/ضغط في نافذة مفتوحة. {"type":"gui_interact","op":"screenshot|list_windows|focus|type|press","windowTitle":"","text":"","key":""}
 4. search_files: البحث عن ملفات/صور في G:\\ أو Downloads أو Desktop وإرسالها. {"type":"search_files","root":"G:\\\\","extensions":[".jpg",".png"],"query":"","sendFirst":true}

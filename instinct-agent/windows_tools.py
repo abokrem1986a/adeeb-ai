@@ -54,8 +54,11 @@ def handle_gui(payload: dict) -> dict:
         return {"ok": True, "typed": True}
 
     if op == "press":
-        key = str(payload.get("key", "enter"))
-        pyautogui.press(key)
+        key = str(payload.get("key", "enter")).strip()
+        if "+" in key:
+            pyautogui.hotkey(*[k.strip() for k in key.split("+") if k.strip()])
+        else:
+            pyautogui.press(key)
         return {"ok": True, "pressed": key}
 
     return {"ok": False, "error": f"عملية GUI غير معروفة: {op}"}
@@ -138,6 +141,8 @@ def handle_web(payload: dict) -> dict:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) < 3:
         print(json.dumps({"ok": False, "error": "missing args"}, ensure_ascii=False))
         sys.exit(1)

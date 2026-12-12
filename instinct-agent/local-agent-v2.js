@@ -366,6 +366,29 @@ class InstinctLocalAgent {
           });
           return { exitCode: 0, output: `تم فتح البرنامج على الشاشة: ${exePath}`, error: '', resultFiles: [] };
         }
+        case 'close_app': {
+          const rawApp = String(action.app || '').trim().toLowerCase().replace(/\.exe$/i, '');
+          const PROC_MAP = {
+            chrome: 'chrome.exe',
+            'جوجل كروم': 'chrome.exe',
+            msedge: 'msedge.exe',
+            edge: 'msedge.exe',
+            blender: 'blender.exe',
+            'بلندر': 'blender.exe',
+            notepad: 'notepad.exe',
+            calc: 'CalculatorApp.exe',
+            mspaint: 'mspaint.exe',
+            code: 'Code.exe',
+            vscode: 'Code.exe',
+          };
+          const targetExe = PROC_MAP[rawApp] || `${rawApp.replace(/[^a-z0-9_.-]/gi, '')}.exe`;
+          const PROTECTED = new Set(['explorer.exe', 'node.exe', 'csrss.exe', 'winlogon.exe', 'svchost.exe', 'lsass.exe']);
+          if (PROTECTED.has(targetExe.toLowerCase())) {
+            return { exitCode: 4, output: '', error: `ممنوع إغلاق عملية النظام: ${targetExe}`, resultFiles: [] };
+          }
+          const res = await this._execSafe('taskkill.exe', ['/IM', targetExe, '/F']);
+          return res;
+        }
         case 'web_automate':
         case 'gui_interact': {
           const mode = action.type === 'web_automate' ? 'web' : 'gui';
