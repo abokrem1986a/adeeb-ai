@@ -84,17 +84,12 @@ public class InstinctForegroundService extends Service {
 
     private void runLoop() {
         long lastHb = 0;
-        boolean registered = false;
         while (!stopRequested) {
             try {
                 if (serverUrl.isEmpty() || token.isEmpty()) {
                     lastStatus = "أدخل رابط السيرفر والتوكن أولاً";
                     Thread.sleep(3000);
                     continue;
-                }
-                if (!registered) {
-                    registerDevice();
-                    registered = true;
                 }
                 long now = System.currentTimeMillis();
                 if (now - lastHb >= 15000) {
@@ -111,7 +106,6 @@ public class InstinctForegroundService extends Service {
                 }
                 Thread.sleep(3000);
             } catch (Exception e) {
-                registered = false;
                 lastStatus = "إعادة اتصال: " + e.getMessage();
                 try { Thread.sleep(5000); } catch (InterruptedException ignored) {}
             }
@@ -141,6 +135,8 @@ public class InstinctForegroundService extends Service {
         JSONObject body = new JSONObject();
         body.put("deviceId", deviceId);
         body.put("deviceName", Build.MANUFACTURER + " " + Build.MODEL);
+        body.put("osVersion", "Android " + Build.VERSION.RELEASE);
+        body.put("agentVersion", "instinct-android-1.0");
         body.put("systemInfo", getSysInfoJson());
         fetchJson("POST", "/api/v2/instinct/heartbeat", body, 15000);
     }
