@@ -2416,7 +2416,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   const cmd1 = String(rawText || '').trim();
   if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b/i.test(cmd1)) {
     const foldedCmd = AR_FOLD(cmd1);
-    const wantsAutoBuild = /(?:اعمل|انشئ|صمم|برمج|طور|اكتب|ابني|عاوز|عايز)\s*(?:لي|ليا|لى)?\s*(?:برنامج|تطبيق|اداه|سكريبت|سكربت|مشروع)/i.test(foldedCmd);
+    const wantsAutoBuild = /(?:اعمل|انشئ|صمم|برمج|طور|اكتب|ابني|عاوز|عايز)(?:لي|ليا|ي)?\s*(?:لي|ليا)?\s*(?:برنامج|تطبيق|اداه|سكريبت|سكربت|مشروع)/i.test(foldedCmd);
     const wantsSearchPC = /(?:اسحب|هات|دور|ابحث|جيب|ارسل|ابعت)\s*(?:لي|ليا|لى)?\s*(?:صوره|ملف|مستند|برنامج|فيديو).*(?:بارتيشن|قرص|فولدر|مجلد|جهاز|كمبيوتر|\bg\b|g:|downloads|desktop)/i.test(foldedCmd);
     if (wantsSearchPC) {
       try {
