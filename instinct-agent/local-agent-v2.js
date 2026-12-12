@@ -2,8 +2,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
-const { scrubSecrets } = require('../src/security');
+const { execFile, spawn } = require('child_process');
+const { scrubSecrets, isSafeExternalUrl } = require('../src/security');
 const { classifyActionRisk } = require('../src/approvals');
 
 const AGENT_VERSION = '2.0.0-secure';
@@ -266,6 +266,69 @@ class InstinctLocalAgent {
             return { exitCode: 0, output: `تم ${op === 'move' ? 'نقل' : 'نسخ'} إلى: ${dst}`, error: '', resultFiles: [dst] };
           }
           return { exitCode: 1, output: '', error: `عملية غير معروفة: ${op}`, resultFiles: [] };
+        }
+        case 'launch_app': {
+          const rawApp = String(action.app || '').trim();
+          const SAFE_APPS = {
+            notepad: 'notepad.exe',
+            calc: 'calc.exe',
+            mspaint: 'mspaint.exe',
+            explorer: 'explorer.exe',
+            msedge: 'msedge.exe',
+            chrome: 'chrome.exe',
+            cmd: 'cmd.exe',
+          };
+          if (/^https?:\/\//i.test(rawApp)) {
+            if (!isSafeExternalUrl(rawApp)) return { exitCode: 4, output: '', error: 'رابط غير مسموح به أمنياً', resultFiles: [] };
+            const child = spawn('explorer.exe', [rawApp], { detached: true, stdio: 'ignore', shell: false });
+            child.unref();
+            return { exitCode: 0, output: `تم فتح الرابط في المتصفح: ${rawApp}`, error: '', resultFiles: [] };
+          }
+          const lower = rawApp.toLowerCase();
+          let exePath = SAFE_APPS[lower];
+          if (!exePath) {
+            exePath = this.resolveAuthorizedPath(rawApp);
+            if (!fs.existsSync(exePath)) return { exitCode: 1, output: '', error: `البرنامج غير موجود: ${rawApp}`, resultFiles: [] };
+          }
+          const args = Array.isArray(action.args) ? action.args.map(String) : [];
+          const child = spawn(exePath, args, { detached: true, stdio: 'ignore', shell: false, cwd: this.realWorkspace });
+          child.unref();
+          return { exitCode: 0, output: `تم تشغيل البرنامج بنجاح: ${exePath}`, error: '', resultFiles: [] };
+        }
+        case 'web_automate':
+        case 'gui_interact': {
+          const mode = action.type === 'web_automate' ? 'web' : 'gui';
+          if (mode === 'web' && !isSafeExternalUrl(action.url)) {
+            return { exitCode: 4, output: '', error: 'الرابط غير مسموح به أمنياً', resultFiles: [] };
+          }
+          const tmpDir = this.resolveWorkspacePath('.tmp');
+          fs.mkdirSync(tmpDir, { recursive: true });
+          const payloadFile = path.join(tmpDir, `tool_${Date.now()}.json`);
+          const shotFile = (action.screenshot || action.op === 'screenshot') ? path.join(tmpDir, `shot_${Date.now()}.png`) : '';
+          const toolInput = { ...action, ...(shotFile ? { screenshotPath: shotFile } : {}) };
+          fs.writeFileSync(payloadFile, JSON.stringify(toolInput), 'utf8');
+          try {
+            const pyTool = path.join(__dirname, 'windows_tools.py');
+            const res = await this._execSafe('python', [pyTool, mode, payloadFile]);
+            let parsed = {};
+            try { parsed = JSON.parse(res.output || '{}'); } catch {}
+            if (shotFile && fs.existsSync(shotFile)) {
+              const buf = fs.readFileSync(shotFile);
+              await this._fetchJson('/api/v2/instinct/upload', {
+                method: 'POST',
+                body: JSON.stringify({ taskId: task.id, filename: path.basename(shotFile), mime: 'image/png', contentBase64: buf.toString('base64') }),
+              }).catch(() => {});
+              res.resultFiles = [shotFile];
+            }
+            if (parsed.ok) {
+              res.output = JSON.stringify(parsed, null, 2).slice(0, 4000);
+            } else if (parsed.error) {
+              res.error = parsed.error;
+            }
+            return res;
+          } finally {
+            try { fs.unlinkSync(payloadFile); } catch {}
+          }
         }
         case 'cmd': {
           const risk = classifyActionRisk(action.command, 'local_agent');

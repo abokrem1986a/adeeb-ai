@@ -1,0 +1,62 @@
+'use strict';
+const { isSafeExternalUrl, scrubSecrets } = require('./security');
+
+const EXECUTIVE_TOOLS_DOC = `
+الأدوات التنفيذية المتاحة على جهاز Windows (عبر Instinct):
+1. launch_app: تشغيل برنامج أو فتح رابط ويب. {"type":"launch_app","app":"notepad|calc|mspaint|explorer|msedge|chrome|exports/name.exe|https://...","args":[]}
+2. web_automate: فتح موقع بالمتصفح (Selenium)، ملء حقول/تسجيل بيانات، أو استخراج بيانات (يتوقف تلقائياً عند أي CAPTCHA أو صفحة دفع). {"type":"web_automate","url":"https://...","steps":[{"action":"fill|click|extract","selector":"css","value":"..."}],"screenshot":true}
+3. gui_interact: قراءة النوافذ المفتوحة أو أخذ لقطة شاشة أو كتابة/ضغط في نافذة مفتوحة. {"type":"gui_interact","op":"screenshot|list_windows|focus|type|press","windowTitle":"","text":"","key":""}
+4. search_files: البحث عن ملفات/صور في G:\\ أو Downloads أو Desktop وإرسالها. {"type":"search_files","root":"G:\\\\","extensions":[".jpg",".png"],"query":"","sendFirst":true}
+5. file_op: نقل/نسخ/حذف ملف في المسارات المصرح بها. {"type":"file_op","op":"move|copy|delete","src":"...","dst":"..."}
+6. sysinfo: معرفة اسم الجهاز وإصدار Windows والمواصفات. {"type":"sysinfo"}
+7. list_files: عرض الملفات في G:\\AdeebWorkspace. {"type":"list_files","path":""}
+8. read_file / write_file: قراءة أو إنشاء ملف داخل G:\\AdeebWorkspace.
+9. build_exe: برمجة تطبيق Python Tkinter كامل وتصديره EXE في G:\\AdeebWorkspace\\exports\\. {"type":"build_exe","path":"slug/main.py","name":"slug","code":"..."}
+10. upload_file: إرسال ملف من الجهاز إلى تيليجرام. {"type":"upload_file","path":"..."}
+`.trim();
+
+/**
+ * Ask the strongest available Gemini model whether a user message requires
+ * autonomous tool execution on Instinct, or a direct intelligent reply.
+ */
+async function planExecutiveAction({ text, historyText = '', deviceConnected = false, callModel }) {
+  const prompt = [
+    'أنت المخطط التنفيذي لنظام "أديب AI". حدد هل طلب المستخدم يحتاج إلى تنفيذ أداة حقيقية على جهاز Windows أو الإنترنت أم رد حواري فقط.',
+    EXECUTIVE_TOOLS_DOC,
+    `حالة جهاز المستخدم (Instinct): ${deviceConnected ? 'متصل (Connected)' : 'غير متصل (Disconnected)'}`,
+    historyText ? `سياق مختصر:\n${historyText}` : '',
+    `طلب المستخدم الآن:\n${text}`,
+    'قواعد صارمة:',
+    '- إذا كان الطلب دردشة عامة أو سؤال معرفي أو شرح أو ترجمة: أرجع {"mode":"chat"}.',
+    '- إذا كان الطلب يتطلب فعلاً على الكمبيوتر أو فتح موقع/برنامج أو تسجيل بيانات في فورم أو فحص نوافذ أو إدارة ملفات أو بناء برنامج: أرجع {"mode":"execute","needsApproval":true|false,"approvalReason":"...","summary":"ملخص الخطة","steps":[{"description":"...","action":{...}}]}.',
+    '- ضع needsApproval=true فقط عند الحذف (delete)، أو إرسال/تسجيل بيانات حساسة في نموذج ويب (click على submit/register/send)، أو أوامر النظام الخطرة.',
+    '- في web_automate تأكد أن الرابط يبدأ بـ https:// أو http:// وليس رابطاً داخلياً.',
+    '- في build_exe اكتب كود Python Tkinter كامل يعمل بدون أخطاء وبدون TODO.',
+    'أرجع JSON صالح فقط.',
+  ].filter(Boolean).join('\n\n');
+
+  const raw = await callModel(prompt);
+  const parsed = JSON.parse(raw);
+
+  // Enforce SSRF & approval safety rules deterministically in code too
+  if (parsed && parsed.mode === 'execute' && Array.isArray(parsed.steps)) {
+    for (const s of parsed.steps) {
+      const a = s && s.action;
+      if (!a || typeof a !== 'object') continue;
+      if (a.type === 'web_automate' && !isSafeExternalUrl(a.url)) {
+        throw new Error('الرابط غير مسموح به أمنياً');
+      }
+      if (a.type === 'file_op' && a.op === 'delete') {
+        parsed.needsApproval = true;
+        parsed.approvalReason = parsed.approvalReason || 'عملية حذف ملفات تتطلب موافقتك';
+      }
+      if (a.type === 'web_automate' && Array.isArray(a.steps) && a.steps.some(st => st.action === 'click')) {
+        parsed.needsApproval = true;
+        parsed.approvalReason = parsed.approvalReason || 'تفاعل/تسجيل بيانات على موقع ويب يتطلب موافقتك';
+      }
+    }
+  }
+  return parsed;
+}
+
+module.exports = { planExecutiveAction, EXECUTIVE_TOOLS_DOC };

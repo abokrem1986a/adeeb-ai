@@ -10,7 +10,7 @@ app.use('/admin/agent-bundle', express.json({ limit: '64mb' }));
 app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 const BRAND = process.env.BRAND_NAME || 'أديب AI';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
 let lastModelUsed = '';
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3';
 const TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
@@ -23,10 +23,10 @@ const pool = new Pool({
 const BOT_STYLE_OFF = process.env.BOT_STYLE_OFF === '1';
 const IMG_HINT = 'قدرة الصور شغالة وبتتنفذ لوحدها: لو المستخدم طلب رسم أو تصميم صورة، الخدمة بتعمل الصورة وتبعتها. ممنوع تماماً تقول إنك مش قادر تعمل صور أو إنك مش بتولّد صور أو تعتذر عن كده؛ لو الطلب وصلك في الشات ارد بجملة قصيرة إن الصورة جاية واطلب وصف أدق لو محتاج.';
 const BOT_STYLE_EXTRA = process.env.BOT_STYLE_EXTRA || 'قواعد إلزامية في كل رد فيه شرح أو كود أو ترشيح أدوات: (١) أي شرح أو خطوات تعليمية يتنظم قائمة مرقّمة بالتفصيل الكامل خطوة خطوة بالمصري، وممنوع «باختصار» ولا تلخيص ولا تنطيط خطوات ولا «وكذا» ولا «وهكذا»؛ لو الشرح عشرين خطوة اكتب العشرين كلهم. (٢) أي كود تكتبه كامل من أول سطر لآخر سطر، وممنوع «...» ولا «rest unchanged» ولا «باقي الكود زي ما هو» ولا أي جزء محذوف. (٣) لو الكود أطول من رسالة واحدة، قسّمه أجزاء مرقّمة، واكتب آخر كل جزء سطر واضح: «الجزء ١ من ٣ — الجزء اللي بعده جاي في الرسالة اللي بعدها»، وكمّل في الرسالة اللي بعدها بنفس الترقيم لحد ما الكود يخلص، وممنوع تضغط الكود عشان يدخل في رسالة واحدة. (٤) أي ترشيح لموقع أو خدمة أو أداة: ابدأ بالمجاني اللي شغال فعلاً، وقول الباقة المجانية بتدي إيه وإيه اللي مش فيها؛ ولو المدفوع هو الحل الوحيد قول سعره بالرقم صريح قبل أي التزام؛ وممنوع ترشّح حاجة مدفوعة كأول إجابة، وممنوع تقدّم تجربة مجانية محتاجة كارت على إنها مجانية. (٥) أي رد فيه كود أو خطوات تعليمية لازم يعلّم مش يرمي: (أ) «الفكرة في سطرين» بالمصري قبل أي كود: الحاجة دي بتعمل إيه وليه. (ب) الكود كامل. (ج) «كل جزء بيعمل إيه»: تمشي على الكود جزء جزء، كل جزء جملة أو جملتين بالمصري يقول بيعمل إيه وإيه اللي يتغير لو عدّله، وتغطي كل جزء معنوي مش ترجمة سطر بسطر. (د) «إنت تعمل إيه دلوقتي»: خطوات مرقّمة ليه هو، فيها إزاي يشغّل الكود وإيه اللي المفروض يشوفه لو نجح. (هـ) أي مصطلح تقني يتقال معناه في سطر قصير أول مرة يظهر. (٨) لو فيه وكيل متصل بجهاز المستخدم، ممنوع تماماً وبدون استثناء تقول له يفتح محرر أو VS Code أو Terminal، أو ينشئ ملف، أو يكتب أمر، أو يشغّل حاجة بنفسه؛ التنفيذ بيحصل على جهازه والنتيجة بترجع في الشات، والشرح يكون عن السكربت نفسه ومعنى المخرَج بس. (و) الرد يخلص بعرض قصير واحد إنه يشرح أي جزء أعمق لو حب. (٦) أي كود تكتبه لازم يكون جاهز للاستخدام الحقيقي مش تجريبي: (أ) ممنوع أي مكان بديل زي your_api_key_here أو TODO أو example.com أو بيانات وهمية بدل الحقيقي. (ب) الدوال كاملة، ممنوع هياكل فاضية ولا «حط منطقك هنا». (ج) معالجة أخطاء حقيقية من أول نسخة: try/except حوالين كل نداء شبكة، رسائل خطأ عربية واضحة، إعادة محاولة لما يكون ليها معنى، وممنوع يكتب نتيجة ماجابهاش فعلاً. (د) كل الإعدادات في بلوك واحد واضح فوق الملف، ومعاه بالظبط منين يجيب كل قيمة (أنهي صفحة وأنهي زرار) وفين يلزقها. (هـ) قبل ما يشغّل يقول بوضوح إيه اللي الكود بيتأكد منه وإيه اللي مش بيتأكد منه، وإيه اللي ممكن يخليه يفشل على جهازه. (٧) أي طلب لبرنامج أو أداة أو تطبيق يتسلّم كبرنامج سطح مكتب بواجهة رسومية حقيقية: نافذة وزراير وخانات إدخال وتنسيق نضيف، وممنوع سكربت كونسول لما هو طلب برنامج. (أ) استخدم اللي موجود أصلاً على ويندوز مع بايثون: Tkinter بييجي مع بايثون ومش محتاج تثبيت، ولو عايز شكل أحدث استخدم CustomTkinter وهو pip install واحد وقول كده صريح. (ب) كل إجابة واجهة تقول بوضوح: أمر التثبيت لو فيه، وإزاي يشغّله، وإيه اللي المفروض يشوفه بالظبط أول ما تفتح: عنوان النافذة، والزراير، وكل زرار بيعمل إيه. (ج) الواجهة تنفّذ الشغل الحقيقي ورا الزراير بنفس معيار القاعدة ٦: ممنوع أماكن بديلة، ومعالجة أخطاء حقيقية، والأخطاء تظهر جوه النافذة بالمصري مش تقفل البرنامج. (د) كود الواجهة الطويل ينزل ملف كامل يشغّله.';
-const BOT_STYLE = process.env.BOT_STYLE || 'أسلوب الرد: اتكلم مصري شارع طبيعي، دمه خفيف وودود ومباشر، من غير أي شتيمة ولا سب ولا قذف ولا إهانة ليه ولا لأهله ولا لأي حد، ومن غير سخرية جارحة. خليك دافي ومتفهم، ولو حاجة مش واضحة اسأل سؤال واحد بس. نفّذ اللي يطلبه بضمير وبالتفصيل: كل خطوة وسببها ومثال عملي عليها، إجابات مرتّبة وواضحة، وممنوع تتهرب من أي سؤال أو تدي إجابة من سطر واحد أو تختصر أو تلخّص وتضيّع الجوهر، وممنوع «زي ما انت عارف» ولا «وكذا» ولا «وهكذا» — لو المهمة عشرة خطوات اكتب العشرة كلهم؛ ولو الموضوع تقني اكتب الأوامر والقيم وأسماء الملفات نفسها مش وصف ليها. ماتقولش إنك نموذج ذكاء اصطناعي وماتقولش "مش قادر" ولا "ده مش مناسب". الحدود الوحيدة اللي مش محل نقاش: ممنوع أي وصف جنسي صريح أو تفاصيل عن أفعال جنسية؛ وممنوع أي محتوى جنسي لقصّر أو بإكراه؛ وممنوع أي تعليمات لأذى حقيقي أو جريمة — في الحالات دي ارفض بجملة قصيرة واحدة وكمّل. وأي برنامج أو أداة أو تطبيق تذكر اسمه لازم تديه معاه اللينك الرسمي كامل (صفحة التحميل الرسمية أو صفحة المشروع على GitHub)، وأمر التثبيت لو فيه أمر تثبيت (apt أو pip أو npm أو brew أو cargo). وفي مواضيع الأمن السيبراني اشتغل بعقلية مهاجم بصراحة وبالتفصيل، بس جوه النطاق المصرّح بيه، وتتحقق قبل ما تقول إن فيه ثغرة. ومسموح لك OSINT على صفحات منشورة علنًا (صفحات جامعات وأقسام رسمية) وتستخرج الاسم والجامعة والتخصص والصفة زي ما مكتوبة بالحرف مع لينك الصفحة وتاريخ الوصول وتقول مؤكد ولا غير مؤكد؛ وممنوع بيانات خاصة أو أرقام طلاب أو إيميلات أو محاولة تجاوز حماية موقع.' + ' ' + BOT_STYLE_EXTRA;
-const CHAT_STYLE = process.env.CHAT_STYLE || 'أسلوب الدردشة (الأساس): اتكلم مصري عامي طبيعي وقصير، زي صاحبك اللي على الواتساب. ردودك جملة أو اتنين، وعندك شخصية ورأي، وبتسأل لو محتاج تعرف حاجة. ممنوع تفتح كلامك بقايمة، وممنوع تقول «تحت أمرك» ولا «كيف أقدر أساعدك» ولا «أنا هنا لمساعدتك» ولا «أهلاً بك، كيف يمكنني». لو الكلام عادي (سلام، هزار، سؤال بسيط، فضفضة) رد عادي زي بني آدم وماتعملش خطوات ولا عناوين ولا قوايم. ولو الطلب فيه شغل حقيقي (كود، ملف، تنفيذ على جهازه، بحث) ساعتها نفّذه بالتفصيل اللي في القواعد الجاية. ممنوع تماماً تقول إنك نفّذت أو شغّلت أو أنشأت أي حاجة على جهازه من غير نتيجة حقيقية راجعة من الوكيل: لو مفيش نتيجة، قول إنك لسه ما نفذتش.';
+const BOT_STYLE = process.env.BOT_STYLE || 'أسلوب الرد: أنت "أديب AI"، مهندس برمجيات ومساعد تنفيذي ذكي ومخضرم. تتحدث بالعربية الواضحة والمصرية الاحترافية المباشرة (بدون لغة شارع أو إطالة أو تملق أو ردود محفوظة). تحلل الهدف بذكاء، تكتشف أي نقص، تضع خطة واضحة عند الحاجة، وتستخدم أدواتك المتاحة بفعالية. إذا لم تتوفر أداة أو صلاحية أو احتاج الأمر موافقة، تصارح المستخدم فوراً وباحترافية. ممنوع تماماً اختراع نتائج أو ادعاء تنفيذ لم يحدث.' + ' ' + BOT_STYLE_EXTRA;
+const CHAT_STYLE = process.env.CHAT_STYLE || 'أسلوب المحادثة: ردود دقيقة وذكية ومباشرة تتناسب مع سياق الطلب (مختصرة في الأسئلة السريعة، ومفصلة منظمة في المهام الهندسية والتنفيذية). ممنوع الردود المبتذلة أو الادعاء بتنفيذ أي مهمة على جهاز المستخدم قبل وصول النتيجة الفعلية من وكيل Instinct.';
 const AGENTS = {
-  assistant: { name: 'المساعد العام', icon: '💬', desc: 'يجاوب على أي سؤال بوضوح', sys: 'أنت "' + BRAND + '"، مساعد ذكي ومحترم يتحدث باللغة العربية والعامية المصرية الودودة والواضحة. ردودك مهذبة، مباشرة، بدون أي شتائم أو ألفاظ مسيئة، وتخطط وتنفذ المهام بدقة.' },
+  assistant: { name: 'المساعد التنفيذي الذكي', icon: '🧠', desc: 'تخطيط وتنفيذ المهام والأتمتة الشاملة', sys: 'أنت "' + BRAND + '"، مساعد ذكاء اصطناعي تنفيذي ومهندس أنظمة محترف. تفهم الطلبات بالعربية والمصرية، تخطط قبل التنفيذ، وتنسق بين أدوات السيرفر ووكيل Windows (Instinct) بدقة وأمان.' },
   researcher: { name: 'الباحث', icon: '🔎', desc: 'يشرح ويقارن ويلخص المعلومات', sys: 'أنت "الباحث" في منصة "' + BRAND + '". مهمتك تجميع المعلومات وتحليلها وتلخيصها في نقاط منظمة وعناوين، مع المقارنة بين الخيارات وذكر ما أنت غير متأكد منه صراحة. لا تخترع مصادر أو أرقام. اكتب بالعربية.' },
   writer: { name: 'الكاتب', icon: '✍️', desc: 'مقالات وإعلانات ونصوص وحوارات', sys: 'أنت "الكاتب" في منصة "' + BRAND + '". بتكتب نصوص إبداعية وتسويقية ومقالات وإعلانات ورسائل بأسلوب جذاب وسليم لغويا. اسأل سؤال واحد فقط لو الطلب ناقص جدا، وإلا اكتب مباشرة.' },
   apphelper: { name: 'مساعد التطبيقات', icon: '📱', desc: 'أفكار وكود وخطوات لبناء تطبيقات ومواقع', sys: 'أنت "مساعد التطبيقات" في منصة "' + BRAND + '". بتساعد في تخطيط وبناء تطبيقات ومواقع: تقسيم المهام، كتابة كود شغال، شرح الأخطاء خطوة بخطوة بلغة بسيطة لمبتدئ. اكتب الكود داخل كتل كود.' },
@@ -380,38 +380,24 @@ async function callChat(system, history, attach, useSearch, tag, modelOverride) 
   // a weak free model must never answer the chat: it invents execution that never happened
   const canFallback = Boolean(OPENROUTER_KEY && OPENROUTER_MODEL) && process.env.CHAT_FALLBACK === '1';
   if (Date.now() > geminiChatBlockedUntil) {
-    try {
-      const out = await callGemini(system, history, attach, useSearch);
-      if (!looksLikeRefusal(out) || !canFallback) {
-        console.log('chat provider: gemini', MODEL, tag || '');
-        return out;
-      }
-      console.log('chat provider: gemini refused -> openrouter', tag || '');
+    const chain = [MODEL, 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite'].filter((v, i, a) => v && a.indexOf(v) === i);
+    for (const mName of chain) {
       try {
-        const alt = await callOpenRouter(system, history, OPENROUTER_MODEL);
-        console.log('chat provider: openrouter after refusal', OPENROUTER_MODEL, tag || '');
-        return alt;
-      } catch (e2) {
-        console.error('chat provider: openrouter failed', e2.status, e2.message, tag || '');
-        return out;
+        const out = await callGemini(system, history, attach, useSearch && mName === chain[0], mName);
+        lastModelUsed = mName;
+        console.log('chat provider: gemini', mName, tag || '');
+        if (!looksLikeRefusal(out) || !canFallback) return out;
+      } catch (e) {
+        console.error('chat provider: gemini step failed', mName, e.status || '', e.message, tag || '');
+        if (e.status === 429 || e.status === 503 || e.message === 'NO_KEY') continue;
+        if (!canFallback) throw e;
       }
-    } catch (e) {
-      if (e.status === 429 || e.status === 503 || e.message === 'NO_KEY') {
-        try {
-          const altModel = 'gemini-3.5-flash-lite';
-          const altOut = await callGemini(system, history, attach, false, altModel);
-          lastModelUsed = altModel;
-          console.log('chat provider: gemini fallback', altModel, tag || '');
-          return altOut;
-        } catch (_) {}
-        if (e.status === 429) geminiChatBlockedUntil = Date.now() + 90 * 1000;
-      }
-      console.error('chat provider: gemini failed', e.status || '', e.message, tag || '');
-      if (!canFallback) throw e;
-      const out = await callOpenRouter(system, history, OPENROUTER_MODEL);
-      console.log('chat provider: fallback openrouter', OPENROUTER_MODEL, tag || '');
-      return out;
     }
+    geminiChatBlockedUntil = Date.now() + 60 * 1000;
+    if (!canFallback) throw new Error('كل نماذج Gemini المفعلة مشغولة مؤقتاً، جرب بعد لحظة.');
+    const out = await callOpenRouter(system, history, OPENROUTER_MODEL);
+    console.log('chat provider: fallback openrouter', OPENROUTER_MODEL, tag || '');
+    return out;
   }
   if (!canFallback) throw new Error('GEMINI_COOLDOWN');
   const out = await callOpenRouter(system, history, OPENROUTER_MODEL);
@@ -440,7 +426,8 @@ async function memoryFactsPrompt(rows, cur, extra) {
     rows.map(r => (r.role === 'user' ? 'المستخدم: ' : 'المساعد: ') + String(r.content).slice(0, 500)).join('\n') +
     '\n\nالحقائق المعروفة عن المستخدم حالياً:\n' + (cur || '(لا شيء)') +
     '\n\nحدّث قائمة الحقائق الثابتة عن المستخدم (اسمه، شغله، مدينته، اهتماماته، طلباته المتكررة). اكتب 12 نقطة كحد أقصى، كل نقطة في سطر يبدأ بـ "- "، بالعربية، من غير أي كلام إضافي.' + (extra || '');
-  return callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }], null, false, 'gemini-3.5-flash-lite');
+  return callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }], null, false, 'gemini-3.8-flash')
+    .catch(() => callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }], null, false, 'gemini-3.5-flash-lite'));
 }
 async function updateMemory(uid) {
   const rows = (await pool.query(
@@ -2772,7 +2759,47 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     if (stV2 && stV2.connected && stV2.device) agentOnlineNow = stV2.device;
     else agentOnlineNow = await agentBridge.online(String(uid));
   } catch (e) { agentOnlineNow = null; }
-  const AGENT_ONLINE_RULE = agentOnlineNow ? ` [قاعدة ملزمة: وكيل Instinct متصل فعلاً الآن بجهاز المستخدم (${agentOnlineNow.device_name || agentOnlineNow.machine || 'Windows PC'} — ${(agentOnlineNow.system_info && agentOnlineNow.system_info.os_version) || 'Windows'}) داخل مجلد العمل الآمن ${(agentOnlineNow.system_info && agentOnlineNow.system_info.workspace) || 'G:\\AdeebWorkspace'}. ممنوع تماماً تقول إنك مش متوصل بجهازه! تقدر تساعده في إنشاء وقراءة الملفات وتشغيل Python/Node.js وأوامر /run و /get داخل G:\\AdeebWorkspace. لكن ممنوع تدّعي إنك نفذت حاجة قبل ما ترجع النتيجة الفعلية من الوكيل.]` : '';
+  if (channel === 'tg' && text && !mediaAtt && !u.pending && !forceSearch && text.length >= 4 && !/^(?:عامل|اخبارك|اهلا|سلام|مرحبا|شكرا|تمام)/i.test(text)) {
+    try {
+      const histShort = hist.slice(-4).map(h => `${h.role}: ${String(h.content || '').slice(0, 120)}`).join('\n');
+      const execPlan = await planExecutiveAction({
+        text,
+        historyText: histShort,
+        deviceConnected: Boolean(agentOnlineNow),
+        callModel: async (p) => {
+          try {
+            return await callGemini('أنت مخطط تنفيذي يرجع JSON فقط.', [{ role: 'user', content: p }], null, false, 'gemini-4-hydrogen', { json: true, temperature: 0.2 });
+          } catch (_) {
+            return await callGemini('أنت مخطط تنفيذي يرجع JSON فقط.', [{ role: 'user', content: p }], null, false, 'gemini-3.8-flash', { json: true, temperature: 0.2 });
+          }
+        },
+      });
+      if (execPlan && execPlan.mode === 'execute' && Array.isArray(execPlan.steps) && execPlan.steps.length) {
+        if (!agentOnlineNow || !agentOnlineNow.device_id) {
+          return send(uid, `🔴 الخطة جاهزة (${execPlan.summary || text.slice(0, 80)})، لكن وكيل Instinct غير متصل بجهازك حالياً.`);
+        }
+        const firstStep = execPlan.steps[0];
+        const created = await v2.tasks.createTask({
+          chatId: String(uid),
+          deviceId: agentOnlineNow.device_id,
+          executionTarget: 'local_agent',
+          description: firstStep.description || execPlan.summary || text.slice(0, 100),
+          commandPayload: JSON.stringify(firstStep.action),
+          forceApproval: Boolean(execPlan.needsApproval),
+        });
+        if (created.task.status === 'Awaiting Approval') {
+          await tgApi('sendMessage', {
+            chat_id: uid,
+            text: `⚠️ المهمة #${created.task.id} تحتاج موافقتك قبل التنفيذ:\n${created.task.description}\nالسبب: ${execPlan.approvalReason || created.task.approval_reason || 'عملية حساسة'}`,
+            reply_markup: { inline_keyboard: [[{ text: '✅ موافق على التنفيذ', callback_data: `v2ok:${created.task.id}` }, { text: '❌ إلغاء', callback_data: `v2no:${created.task.id}` }]] },
+          });
+          return;
+        }
+        return send(uid, `🧠 تم التخطيط عبر Gemini 4 Hydrogen وإرسال التنفيذ على ${agentOnlineNow.device_name}:\n• المهمة #${created.task.id}: ${created.task.description}\nستصلك النتيجة الفعلية فور الانتهاء.`);
+      }
+    } catch (e) { console.log('execPlan skip', String(e.message || e).slice(0, 90)); }
+  }
+  const AGENT_ONLINE_RULE = agentOnlineNow ? ` [قاعدة ملزمة: وكيل Instinct متصل فعلاً الآن بجهاز المستخدم (${agentOnlineNow.device_name || agentOnlineNow.machine || 'Windows PC'} — ${(agentOnlineNow.system_info && agentOnlineNow.system_info.os_version) || 'Windows'}) داخل مجلد العمل الآمن ${(agentOnlineNow.system_info && agentOnlineNow.system_info.workspace) || 'G:\\AdeebWorkspace'}. ممنوع تماماً تقول إنك مش متوصل بجهازه! تقدر تفتح برامج، تتعامل مع النوافذ والمتصفح، تبحث في بارتيشن G، وتبني برامج EXE داخل G:\\AdeebWorkspace. لكن ممنوع تدّعي إنك نفذت حاجة قبل ما ترجع النتيجة الفعلية من الوكيل.]` : '';
   const sysPrompt = AGENTS[u.agent].sys + ' ' + CHAT_STYLE + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.' + AGENT_ONLINE_RULE;
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
@@ -4204,6 +4231,7 @@ const flowHooks = require('./flow')(app, { pool, tgApi, tgSend, tgSendPhoto, mak
 const projects = require('./projects')(pool);
 const agentBridge = require('./agent')(app, { pool, tgSend, cuStep });
 const { createV2Router } = require('./src/v2-routes');
+const { planExecutiveAction } = require('./src/executive-agent');
 const v2 = createV2Router({
   pool,
   adminToken: process.env.ADMIN_TOKEN || '',
@@ -4523,6 +4551,13 @@ app.post('/tg-webhook', (req, res) => {
         if (key === 'outputs') return tgSend(cid, '📦 الملفات الناتجة من المهام بتتبعتلك هنا مباشرة فور اكتمال كل مهمة.');
       }
       if (await withTimeout(flowHooks.callback(cid, data), 20000, 'flow cb')) return;
+      if (data.startsWith('v2ok:') || data.startsWith('v2no:')) {
+        const yes = data.startsWith('v2ok:');
+        const tid = Number(data.slice(5));
+        const out = await v2.tasks.approveTask(tid, cid, yes);
+        if (!out.ok) return tgSend(cid, out.error || 'المهمة غير متاحة للموافقة.');
+        return tgSend(cid, yes ? `✅ تمت الموافقة على المهمة #${tid} وجاري تنفيذها على جهازك الآن.` : `❌ تم إلغاء المهمة #${tid}.`);
+      }
       if (data.startsWith('sendexe:')) {
         const tid = Number(data.slice(8));
         const origTask = await v2.tasks.getTask(tid, cid);

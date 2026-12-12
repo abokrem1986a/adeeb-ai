@@ -5,11 +5,11 @@
  * (fast, complex_reasoning, coding, vision, fallback) and respects live cooldowns.
  */
 const MODEL_PROFILES = {
-  fast: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemma-4-31b-it'],
-  complex_reasoning: ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
-  coding: ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemma-4-31b-it'],
-  vision: ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'],
-  search: ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+  fast: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite'],
+  complex_reasoning: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite'],
+  coding: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite'],
+  vision: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash-lite'],
+  search: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'],
 };
 
 function classifyTaskComplexity(text = '', tools = []) {
