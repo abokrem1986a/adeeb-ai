@@ -738,7 +738,7 @@ async function generateOrEditImage(prompt, att) {
 }
 async function translatePrompt(text) {
   try {
-    const out = await callGemini('أنت مترجم. حوّل وصف الصورة اللي هيوصلك إلى وصف إنجليزي دقيق ومفصل في سطر واحد يصلح لمولّد صور. اكتب الوصف الإنجليزي بس من غير أي كلام إضافي.', [{ role: 'user', content: text }], null, false);
+    const out = await callGemini('أنت مترجم. حوّل وصف الصورة اللي هيوصلك إلى وصف إنجليزي دقيق ومفصل في سطر واحد يصلح لمولّد صور. اكتب الوصف الإنجليزي بس من غير أي كلام إضافي.', [{ role: 'user', content: text }], null, false, 'gemini-3.5-flash-lite');
     const line = String(out || '').split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
     return line.slice(0, 900);
   } catch (e) { console.error('translate prompt', e.status, e.message); return ''; }

@@ -7,6 +7,14 @@ const { ProjectManager } = require('./projects-v2');
 const { GeminiClient } = require('./gemini');
 const { planUserRequest } = require('./brain');
 const { getMainMenuMarkup } = require('./telegram-menu');
+const { listTools, selectToolsForRequest } = require('./tools-registry');
+const { selectModelChain } = require('./model-router');
+const { MemoryManager } = require('./memory-v2');
+const { AgentCoordinator, SPECIALIZED_AGENTS } = require('./multi-agent');
+const { buildExecutionPlan } = require('./planner');
+const { verifyExecution } = require('./self-verify');
+const { reviewCodeFiles } = require('./code-review');
+const { CustomAssistantManager } = require('./custom-assistants');
 
 function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '', env = process.env } = {}) {
   const router = express.Router();
@@ -14,6 +22,9 @@ function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '
   const instinct = new InstinctBridge(pool, tasks);
   const projects = new ProjectManager(pool);
   const gemini = new GeminiClient(env);
+  const memory = new MemoryManager(pool);
+  const coordinator = new AgentCoordinator();
+  const assistants = new CustomAssistantManager(pool);
 
   function requireAdmin(req, res, next) {
     const provided = String(req.headers['x-admin-token'] || '');
@@ -160,7 +171,114 @@ function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '
     res.json({ ok: true, ...gemini.getGeminiProInfo() });
   });
 
-  return { router, tasks, instinct, projects, gemini };
+  // Intelligence Orchestrator (Brain + Tools + Model Router + 12 Agents + Multi-Stage Planner)
+  router.post('/orchestrate', requireAdmin, async (req, res) => {
+    const { chatId, text } = req.body || {};
+    if (!text) return res.status(400).json({ ok: false, error: 'text required' });
+    const tools = selectToolsForRequest(text);
+    const modelRouting = selectModelChain(text, tools);
+    const agents = coordinator.selectAgents(text, tools);
+    const devStatus = chatId ? await instinct.getDeviceStatus(chatId) : { connected: false };
+    const plan = buildExecutionPlan(text, { tools, agents, deviceConnected: devStatus.connected });
+    const brainDecision = planUserRequest(text, { deviceConnected: devStatus.connected });
+    const recalledMemory = chatId ? await memory.search(chatId, text.slice(0, 40)) : [];
+    res.json({
+      ok: true,
+      brainDecision,
+      tools: tools.map(t => ({ name: t.name, target: t.target })),
+      modelRouting,
+      agents: agents.map(a => ({ id: a.id, name: a.name })),
+      plan,
+      recalledMemoryCount: recalledMemory.length,
+    });
+  });
+
+  router.get('/tools', (req, res) => {
+    res.json({ ok: true, tools: listTools(), agentsCount: SPECIALIZED_AGENTS.length });
+  });
+
+  // 6-Level Memory CRUD (strictly user-scoped)
+  router.post('/memory', requireAdmin, async (req, res) => {
+    try {
+      const { chatId, type, keyLabel, content, projectName, confirmed } = req.body || {};
+      if (!chatId || !content) return res.status(400).json({ ok: false, error: 'chatId and content required' });
+      const saved = await memory.save(chatId, { type, keyLabel, content, projectName, confirmed });
+      res.json({ ok: true, memory: saved });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: scrubSecrets(e.message) });
+    }
+  });
+
+  router.get('/memory', requireAdmin, async (req, res) => {
+    const chatId = String(req.query.chatId || '');
+    if (!chatId) return res.status(400).json({ ok: false, error: 'chatId required' });
+    const items = await memory.search(chatId, String(req.query.q || ''), req.query.type || null);
+    res.json({ ok: true, items });
+  });
+
+  router.put('/memory/:id', requireAdmin, async (req, res) => {
+    const { chatId, content } = req.body || {};
+    if (!chatId || !content) return res.status(400).json({ ok: false, error: 'chatId and content required' });
+    const updated = await memory.update(req.params.id, chatId, content);
+    if (!updated) return res.status(404).json({ ok: false, error: 'Memory not found' });
+    res.json({ ok: true, memory: updated });
+  });
+
+  router.delete('/memory/:id', requireAdmin, async (req, res) => {
+    const chatId = String(req.query.chatId || '');
+    if (!chatId) return res.status(400).json({ ok: false, error: 'chatId required' });
+    const removed = await memory.remove(req.params.id, chatId);
+    res.json({ ok: removed });
+  });
+
+  // Code Review & Self-Verification
+  router.post('/code-review', requireAdmin, (req, res) => {
+    const { files } = req.body || {};
+    res.json({ ok: true, review: reviewCodeFiles(files) });
+  });
+
+  router.post('/self-verify', requireAdmin, (req, res) => {
+    res.json({ ok: true, verification: verifyExecution(req.body || {}) });
+  });
+
+  // Custom Assistants
+  router.post('/assistants', requireAdmin, async (req, res) => {
+    const { chatId, name, specialty, instructions, allowedTools } = req.body || {};
+    if (!chatId || !name) return res.status(400).json({ ok: false, error: 'chatId and name required' });
+    const created = await assistants.create(chatId, { name, specialty, instructions, allowedTools });
+    res.json({ ok: true, assistant: created });
+  });
+
+  router.get('/assistants', requireAdmin, async (req, res) => {
+    const chatId = String(req.query.chatId || '');
+    if (!chatId) return res.status(400).json({ ok: false, error: 'chatId required' });
+    res.json({ ok: true, assistants: await assistants.list(chatId) });
+  });
+
+  // Full System Dashboard & Telemetry
+  router.get('/dashboard', requireAdmin, async (req, res) => {
+    const chatId = String(req.query.chatId || '');
+    const devStatus = chatId ? await instinct.getDeviceStatus(chatId) : { status: 'Unknown', connected: false };
+    const taskList = chatId ? await tasks.listByChat(chatId, 50) : [];
+    const projList = chatId ? await projects.listProjects(chatId) : [];
+    res.json({
+      ok: true,
+      server: { status: 'Online', uptimeSec: Math.round(process.uptime()), memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)) },
+      database: { connected: Boolean(pool) },
+      gemini: gemini.getStatus(),
+      instinct: devStatus,
+      tasks: {
+        total: taskList.length,
+        completed: taskList.filter(t => t.status === 'Completed').length,
+        failed: taskList.filter(t => t.status === 'Failed').length,
+        running: taskList.filter(t => t.status === 'Running').length,
+        awaitingApproval: taskList.filter(t => t.status === 'Awaiting Approval').length,
+      },
+      projectsCount: projList.length,
+    });
+  });
+
+  return { router, tasks, instinct, projects, gemini, memory, coordinator, assistants };
 }
 
 module.exports = { createV2Router };
