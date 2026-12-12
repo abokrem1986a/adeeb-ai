@@ -261,6 +261,41 @@ function createV2Router({ pool = null, adminToken = process.env.ADMIN_TOKEN || '
     res.json({ ok: true, assistants: await assistants.list(chatId) });
   });
 
+  // Vision-Guided GUI Step for Instinct (powered by Gemini 4 Hydrogen -> 3.8 Flash)
+  router.post('/instinct/vision-step', requireAgent, async (req, res) => {
+    try {
+      const { goal, imageBase64, width = 1366, height = 768, stepHistory = [] } = req.body || {};
+      if (!goal || !imageBase64) return res.status(400).json({ ok: false, error: 'goal and imageBase64 required' });
+      const sys = `أنت وكيل تحكم ذكي في شاشة Windows. حجم الشاشة ${width}x${height} بكسل. انظر للقطة الشاشة وحدد الخطوة التالية لتحقيق الهدف: "${goal}".
+الخطوات السابقة: ${JSON.stringify(stepHistory.slice(-5))}
+أرجع JSON فقط بأحد هذه الأشكال:
+- {"op":"click","x":123,"y":456,"clicks":1,"reason":"..."}
+- {"op":"type","text":"...","pressEnter":true,"reason":"..."}
+- {"op":"press","key":"enter|tab|escape|alt+f4|ctrl+n","reason":"..."}
+- {"op":"scroll","clicks":-4,"reason":"..."}
+- {"op":"done","summary":"تم إنجاز المطلوب على الشاشة","reason":"..."}
+ممنوع تخمين إحداثيات عشوائية؛ حدد مركز العنصر الظاهر في الصورة بدقة.`;
+
+      const gemRes = await gemini.generate({
+        systemInstruction: sys,
+        modelChain: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'],
+        contents: [{
+          role: 'user',
+          parts: [
+            { inline_data: { mime_type: 'image/png', data: imageBase64 } },
+            { text: `نفذ الخطوة التالية للهدف: ${goal}` },
+          ],
+        }],
+      });
+      if (!gemRes.ok) return res.status(502).json({ ok: false, error: gemRes.error });
+      const cleaned = String(gemRes.text || '').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      const step = JSON.parse(cleaned);
+      res.json({ ok: true, step, model: gemRes.model });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: scrubSecrets(e.message) });
+    }
+  });
+
   // Full System Dashboard & Telemetry
   router.get('/dashboard', requireAdmin, async (req, res) => {
     const chatId = String(req.query.chatId || '');

@@ -40,7 +40,21 @@ def handle_gui(payload: dict) -> dict:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         img = pyautogui.screenshot()
         img.save(out)
-        return {"ok": True, "screenshot": out}
+        w, h = img.size
+        return {"ok": True, "screenshot": out, "width": w, "height": h}
+
+    if op == "click":
+        x = int(payload.get("x", 0))
+        y = int(payload.get("y", 0))
+        clicks = int(payload.get("clicks", 1))
+        button = str(payload.get("button", "left"))
+        pyautogui.click(x=x, y=y, clicks=clicks, button=button)
+        return {"ok": True, "clicked": [x, y], "clicks": clicks}
+
+    if op == "scroll":
+        clicks = int(payload.get("clicks", -3))
+        pyautogui.scroll(clicks)
+        return {"ok": True, "scrolled": clicks}
 
     if op == "type":
         if payload.get("windowTitle"):
@@ -51,6 +65,9 @@ def handle_gui(payload: dict) -> dict:
         import pyperclip
         pyperclip.copy(str(payload.get("text", "")))
         pyautogui.hotkey("ctrl", "v")
+        if payload.get("pressEnter"):
+            time.sleep(0.1)
+            pyautogui.press("enter")
         return {"ok": True, "typed": True}
 
     if op == "press":

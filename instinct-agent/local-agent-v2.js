@@ -400,6 +400,51 @@ class InstinctLocalAgent {
           const res = await this._execSafe('taskkill.exe', ['/IM', targetExe, '/F']);
           return res;
         }
+        case 'vision_gui': {
+          const goal = String(action.goal || action.description || '');
+          const maxSteps = Math.min(Number(action.maxSteps || 8), 10);
+          const tmpDir = this.resolveWorkspacePath('.tmp');
+          fs.mkdirSync(tmpDir, { recursive: true });
+          const pyTool = path.join(__dirname, 'windows_tools.py');
+          const history = [];
+
+          for (let i = 0; i < maxSteps; i++) {
+            const shotFile = path.join(tmpDir, `vshot_${Date.now()}.png`);
+            const pShot = path.join(tmpDir, `vp_${Date.now()}.json`);
+            fs.writeFileSync(pShot, JSON.stringify({ op: 'screenshot', screenshotPath: shotFile }), 'utf8');
+            const sRes = await this._execSafe('python', [pyTool, 'gui', pShot]);
+            try { fs.unlinkSync(pShot); } catch {}
+            if (sRes.exitCode !== 0 || !fs.existsSync(shotFile)) {
+              return { exitCode: 1, output: history.join('\n'), error: sRes.error || 'فشل التقاط الشاشة', resultFiles: [] };
+            }
+            const sInfo = JSON.parse(sRes.output || '{}');
+            const imgB64 = fs.readFileSync(shotFile).toString('base64');
+
+            const vResp = await this._fetchJson('/api/v2/instinct/vision-step', {
+              method: 'POST',
+              body: JSON.stringify({ goal, imageBase64: imgB64, width: sInfo.width || 1366, height: sInfo.height || 768, stepHistory: history }),
+            });
+            const step = vResp.step || {};
+            history.push(`خطوة ${i + 1}: ${step.op} (${step.reason || ''})`);
+
+            if (step.op === 'done') {
+              await this._fetchJson('/api/v2/instinct/upload', {
+                method: 'POST',
+                body: JSON.stringify({ taskId: task.id, filename: path.basename(shotFile), mime: 'image/png', contentBase64: imgB64 }),
+              }).catch(() => {});
+              try { fs.unlinkSync(shotFile); } catch {}
+              return { exitCode: 0, output: `${step.summary || 'تم التنفيذ بنجاح'}\n\n` + history.join('\n'), error: '', resultFiles: [] };
+            }
+            try { fs.unlinkSync(shotFile); } catch {}
+
+            const pAct = path.join(tmpDir, `vact_${Date.now()}.json`);
+            fs.writeFileSync(pAct, JSON.stringify(step), 'utf8');
+            await this._execSafe('python', [pyTool, 'gui', pAct]);
+            try { fs.unlinkSync(pAct); } catch {}
+            await new Promise(r => setTimeout(r, 900));
+          }
+          return { exitCode: 0, output: 'انتهت الخطوات القصوى:\n' + history.join('\n'), error: '', resultFiles: [] };
+        }
         case 'web_automate':
         case 'gui_interact': {
           const mode = action.type === 'web_automate' ? 'web' : 'gui';
