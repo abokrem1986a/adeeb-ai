@@ -2334,25 +2334,46 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         return send(userId, 'أديب AI\nالموديل اللي رد آخر مرة: ' + (lastModelUsed || MODEL) + '\nالموديل الأساسي في الإعدادات: ' + MODEL + '\nالوكيل: ' + (ag ? (ag.machine + ' — نسخة ' + (ag.version || 'غير معروفة')) : 'مش متصل'));
       }
       if (v === 'agent') {
-        const a = await agentBridge.online();
-        return send(userId, a ? 'الوكيل متصل: ' + a.machine + '\nالنسخة: ' + (a.version || 'غير معروفة') + '\nآخر ظهور: ' + new Date(a.last_seen).toLocaleString('ar-EG') : 'التنفيذ مش متاح دلوقتي: مفيش وكيل متصل.');
+        const st = await v2.instinct.getDeviceStatus(String(userId));
+        if (st.connected && st.device) {
+          const d = st.device;
+          return send(userId, `🟢 Instinct متصل: ${d.device_name} (${d.os_version})\nالمسار: ${(d.system_info && d.system_info.workspace) || 'G:\\AdeebWorkspace'}\nآخر Heartbeat: منذ ${st.heartbeatAgeSec} ثانية`);
+        }
+        return send(userId, '🔴 التوصيل غير متاح دلوقتي: مفيش وكيل Instinct متصل بجهازك.');
       }
       if (v === 'run') {
         if (!arg) return send(userId, 'اكتب الأمر بعد /run');
-        const need = /\b(rm|del|format|install|apt|npm i|pip install|shutdown)\b/i.test(arg);
-        const q = await agentBridge.queue(userId, arg, need);
-        if (q.error === 'offline') return send(userId, 'التنفيذ مش متاح دلوقتي: الوكيل مش متصل. مفيش أمر اتنفذ.');
-        return send(userId, need ? 'الأمر محتاج موافقتك قبل التنفيذ:\n' + arg + '\n\nللموافقة: /approve ' + q.id : 'اتحط في الطابور رقم ' + q.id + ' وبيتنفذ دلوقتي على جهازك.');
+        const st = await v2.instinct.getDeviceStatus(String(userId));
+        if (!st.connected || !st.device) return send(userId, '🔴 التنفيذ مش متاح دلوقتي: جهازك غير متصل عبر Instinct.');
+        const { task } = await v2.tasks.createTask({
+          chatId: String(userId),
+          deviceId: st.device.device_id,
+          executionTarget: 'local_agent',
+          description: arg,
+          commandPayload: JSON.stringify({ type: 'cmd', command: arg }),
+        });
+        return send(userId, task.status === 'Awaiting Approval'
+          ? `⚠️ الأمر #${task.id} محتاج موافقتك قبل التنفيذ:\n${arg}\n\nللموافقة: /approve ${task.id}`
+          : `⏳ اتسجلت المهمة #${task.id} وبتتنفذ دلوقتي على ${st.device.device_name} (G:\\AdeebWorkspace)...`);
       }
       if (v === 'approve') {
+        const out = await v2.tasks.approveTask(arg, String(userId), true);
+        if (out.ok) return send(userId, `✅ تمت الموافقة على المهمة #${out.task.id} وجاري تنفيذها على جهازك.`);
         const ok = await agentBridge.approve(arg);
         return send(userId, ok ? 'اتوافق على الأمر رقم ' + ok.id + ' وبيتنفذ دلوقتي.' : 'مفيش أمر مستني موافقة بالرقم ده.');
       }
       if (v === 'get') {
         if (!arg) return send(userId, 'اكتب اسم الملف بعد /get، مثال: /get notes.txt');
-        const q = await agentBridge.queue(userId, '@sendfile ' + arg, false);
-        if (q.error === 'offline') return send(userId, 'التنفيذ مش متاح دلوقتي: الوكيل مش متصل.');
-        return send(userId, 'طلبت الملف ' + arg + ' من الجهاز، هيوصل هنا لو موجود جوه مجلد Instinct Workspace.');
+        const st = await v2.instinct.getDeviceStatus(String(userId));
+        if (!st.connected || !st.device) return send(userId, '🔴 الوكيل مش متصل بجهازك.');
+        const { task } = await v2.tasks.createTask({
+          chatId: String(userId),
+          deviceId: st.device.device_id,
+          executionTarget: 'local_agent',
+          description: `قراءة ملف ${arg}`,
+          commandPayload: JSON.stringify({ type: 'read_file', path: arg }),
+        });
+        return send(userId, `📂 طلبت قراءة الملف (${arg}) — مهمة #${task.id} من G:\\AdeebWorkspace.`);
       }
       if (v === 'put') {
         await tgSetPending(String(userId), 'putfile');
@@ -2680,8 +2701,12 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
     } catch (e) { console.log('task job fail', String(e.message || e).slice(0, 80)); }
   }
   let agentOnlineNow = null;
-  try { agentOnlineNow = await agentBridge.online(String(uid)); } catch (e) { agentOnlineNow = null; }
-  const AGENT_ONLINE_RULE = agentOnlineNow ? ' [قاعدة ملزمة: فيه وكيل متصل بجهاز المستخدم دلوقتي. ممنوع تماماً تكتب أي كود في الرد، وممنوع أي بلوك كود أو سطر أوامر أو سكربت، وممنوع تقول له يفتح محرر أو Terminal أو ينفذ حاجة بنفسه، وممنوع أي أقسام تعليمية تشرح الكود خطوة بخطوة. الرد يكون: إيه اللي اتعمل على جهازه، اسم الملف ومساره لو فيه ملف، والنتيجة الحقيقية اللي رجعت من جهازه، وجملة واحدة بس معناها. لو طلب يشوف الكود صراحةً ساعتها بس اكتبه. وممنوع تماماً تكتب أي جملة بتقول إنك نفذت أو بنيت أو أنشأت أو جمعت ملف أو EXE أو شغلت برنامج على جهازه، وممنوع "تم بنجاح" أو "جاهز للاستخدام"؛ أي تنفيذ حقيقي بييجي كنتيجة من الوكيل في رسالة منفصلة فيها الأمر والمخرَج، ومش من كلامك.]' : '';
+  try {
+    const stV2 = await v2.instinct.getDeviceStatus(String(uid));
+    if (stV2 && stV2.connected && stV2.device) agentOnlineNow = stV2.device;
+    else agentOnlineNow = await agentBridge.online(String(uid));
+  } catch (e) { agentOnlineNow = null; }
+  const AGENT_ONLINE_RULE = agentOnlineNow ? ` [قاعدة ملزمة: وكيل Instinct متصل فعلاً الآن بجهاز المستخدم (${agentOnlineNow.device_name || agentOnlineNow.machine || 'Windows PC'} — ${(agentOnlineNow.system_info && agentOnlineNow.system_info.os_version) || 'Windows'}) داخل مجلد العمل الآمن ${(agentOnlineNow.system_info && agentOnlineNow.system_info.workspace) || 'G:\\AdeebWorkspace'}. ممنوع تماماً تقول إنك مش متوصل بجهازه! تقدر تساعده في إنشاء وقراءة الملفات وتشغيل Python/Node.js وأوامر /run و /get داخل G:\\AdeebWorkspace. لكن ممنوع تدّعي إنك نفذت حاجة قبل ما ترجع النتيجة الفعلية من الوكيل.]` : '';
   const sysPrompt = AGENTS[u.agent].sys + ' ' + CHAT_STYLE + ' ' + cfg.hint + ' ' + IMG_HINT + (pendingHint ? ' ' + pendingHint : '') + (BOT_STYLE_OFF ? '' : ' ' + BOT_STYLE) + searchCtx + memBlock + ' قاعدة: يفضّل إنه يستخدم مصادر قرأها فعلاً، لكن ما يكتبش أي كلام عن إنه شال لينك أو إن اللينك غير مؤكد.' + AGENT_ONLINE_RULE;
   const chosen = (u.model || '').trim();
   let reply, modelNote = '';
