@@ -160,6 +160,10 @@ class InstinctLocalAgent {
         }
         case 'build_exe': {
           const target = this.resolveWorkspacePath(action.path);
+          if (action.code) {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, String(action.code), 'utf8');
+          }
           if (!fs.existsSync(target)) {
             return { exitCode: 1, output: '', error: `ملف البايثون غير موجود: ${action.path}`, resultFiles: [] };
           }

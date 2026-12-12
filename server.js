@@ -2456,25 +2456,14 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
 
         await v2.projects.createProject(String(userId), { name: spec.projectName || 'adeeb_app', description: cmd1.slice(0, 140), plan: ['كتابة الكود', 'تصدير EXE'] });
         await v2.memory.save(String(userId), { type: 'project', projectName: spec.projectName || 'adeeb_app', keyLabel: 'auto_build', content: `تم بناء مشروع ${spec.projectName} (${spec.filePath}) بناءً على طلب: ${cmd1.slice(0, 120)}` });
-        const tWrite = await v2.tasks.createTask({
+        const tBuild = await v2.tasks.createTask({
           chatId: String(userId),
           deviceId: st.device.device_id,
           executionTarget: 'local_agent',
-          description: `كتابة ${spec.filePath}`,
-          commandPayload: JSON.stringify({ type: 'write_file', path: spec.filePath, content: spec.code }),
+          description: `بناء وتصدير EXE للمشروع ${spec.projectName || 'adeeb_app'}`,
+          commandPayload: JSON.stringify({ type: 'build_exe', path: spec.filePath, name: spec.projectName || 'adeeb_app', code: spec.code }),
         });
-        let exeTaskId = null;
-        if (spec.buildExe !== false || /exe/i.test(cmd1)) {
-          const tExe = await v2.tasks.createTask({
-            chatId: String(userId),
-            deviceId: st.device.device_id,
-            executionTarget: 'local_agent',
-            description: `تصدير EXE للمشروع ${spec.projectName || 'adeeb_app'}`,
-            commandPayload: JSON.stringify({ type: 'build_exe', path: spec.filePath, name: spec.projectName || 'adeeb_app' }),
-          });
-          exeTaskId = tExe.task.id;
-        }
-        return send(userId, `🚀 تم إرسال المشروع (${spec.projectName}) إلى ${st.device.device_name}:\n• مهمة الكتابة: #${tWrite.task.id}${exeTaskId ? `\n• مهمة بناء EXE: #${exeTaskId}` : ''}\nستصلك النتائج ومسار الملف في G:\\AdeebWorkspace تلقائياً فور الانتهاء.`);
+        return send(userId, `🚀 تم إرسال المشروع (${spec.projectName}) إلى ${st.device.device_name} (مهمة #${tBuild.task.id}):\nجاري كتابة الكود وتصدير EXE في G:\\AdeebWorkspace\\exports\\ — ستصلك النتيجة تلقائياً فور الانتهاء.`);
       } catch (e) {
         return send(userId, '⚠️ تعذر توليد المشروع تلقائياً: ' + String(e.message || e).slice(0, 140));
       }
