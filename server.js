@@ -440,7 +440,7 @@ async function memoryFactsPrompt(rows, cur, extra) {
     rows.map(r => (r.role === 'user' ? 'المستخدم: ' : 'المساعد: ') + String(r.content).slice(0, 500)).join('\n') +
     '\n\nالحقائق المعروفة عن المستخدم حالياً:\n' + (cur || '(لا شيء)') +
     '\n\nحدّث قائمة الحقائق الثابتة عن المستخدم (اسمه، شغله، مدينته، اهتماماته، طلباته المتكررة). اكتب 12 نقطة كحد أقصى، كل نقطة في سطر يبدأ بـ "- "، بالعربية، من غير أي كلام إضافي.' + (extra || '');
-  return callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }]);
+  return callGemini('أنت بتستخرج حقائق ثابتة عن المستخدم فقط، ومفيش تخمين.', [{ role: 'user', content: prompt }], null, false, 'gemini-3.5-flash-lite');
 }
 async function updateMemory(uid) {
   const rows = (await pool.query(
@@ -2415,11 +2415,9 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
   }
   const cmd1 = String(rawText || '').trim();
   if (channel === 'tg' && cmd1 && !/^\/(agent|addagent|run|approve|stopagent|report|get|put|about|version|cu)\b/i.test(cmd1)) {
-    const wantsAutoBuild = /(?:اعمل|انشئ|أنشئ|صمم|برمج|طور|اكتب|اعملى|اعمللي)\s*(?:لي|ليا|لى)?\s*(?:برنامج|تطبيق|أداة|اداة|سكريبت|سكربت|مشروع)/i.test(cmd1);
-    if (wantsAutoBuild) {
-      // handled below
-    }
-    const wantsSearchPC = /(?:اسحب|هات|دور|ابحث|جيب|ارسل|ابعت)\s*(?:لي|ليا|لى)?\s*(?:صورة|ملف|مستند|برنامج|فيديو).*(?:بارتيشن|قرص|فولدر|مجلد|جهاز|كمبيوتر|\bg\b|g:|downloads|desktop)/i.test(cmd1);
+    const foldedCmd = AR_FOLD(cmd1);
+    const wantsAutoBuild = /(?:اعمل|انشئ|صمم|برمج|طور|اكتب|ابني|عاوز|عايز)\s*(?:لي|ليا|لى)?\s*(?:برنامج|تطبيق|اداه|سكريبت|سكربت|مشروع)/i.test(foldedCmd);
+    const wantsSearchPC = /(?:اسحب|هات|دور|ابحث|جيب|ارسل|ابعت)\s*(?:لي|ليا|لى)?\s*(?:صوره|ملف|مستند|برنامج|فيديو).*(?:بارتيشن|قرص|فولدر|مجلد|جهاز|كمبيوتر|\bg\b|g:|downloads|desktop)/i.test(foldedCmd);
     if (wantsSearchPC) {
       try {
         const st = await v2.instinct.getDeviceStatus(String(userId));
@@ -2457,6 +2455,7 @@ async function botHandle({ channel, userId, userName, msgId, isText, rawText, me
         spec.code = String(spec.code).replace(/\.geometry\(\s*["'](\d+x\d+)\s*[\r\n]+[^"']*["']\s*\)/g, '.geometry("$1")');
 
         await v2.projects.createProject(String(userId), { name: spec.projectName || 'adeeb_app', description: cmd1.slice(0, 140), plan: ['كتابة الكود', 'تصدير EXE'] });
+        await v2.memory.save(String(userId), { type: 'project', projectName: spec.projectName || 'adeeb_app', keyLabel: 'auto_build', content: `تم بناء مشروع ${spec.projectName} (${spec.filePath}) بناءً على طلب: ${cmd1.slice(0, 120)}` });
         const tWrite = await v2.tasks.createTask({
           chatId: String(userId),
           deviceId: st.device.device_id,
